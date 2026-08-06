@@ -83,16 +83,32 @@
         android:layout_marginBottom="8dp"
         android:background="?android:attr/listDivider" />
 
-    <TextView
-        android:id="@+id/breadcrumb"
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginBottom="8dp"
-        android:ellipsize="start"
-        android:singleLine="true"
-        android:textColor="?android:attr/textColorPrimary"
-        android:textSize="@dimen/text_little_small"
-        android:visibility="gone" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="@string/smb_current_dir"
+            android:textColor="?android:attr/textColorSecondary"
+            android:textSize="@dimen/text_little_small" />
+
+        <TextView
+            android:id="@+id/breadcrumb"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="8dp"
+            android:layout_weight="1"
+            android:ellipsize="start"
+            android:singleLine="true"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="@dimen/text_little_small"
+            android:visibility="gone" />
+    </LinearLayout>
 
     <ScrollView
         android:layout_width="match_parent"
@@ -111,21 +127,26 @@
         android:id="@+id/button_bar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:visibility="gone"
-        android:orientation="horizontal">
+        android:orientation="horizontal"
+        android:paddingTop="8dp"
+        android:visibility="gone">
 
         <Button
             android:id="@+id/select"
             style="?attr/buttonBarButtonStyle"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginEnd="4dp"
+            android:layout_weight="1"
             android:text="@string/smb_select_dir" />
 
         <Button
             android:id="@+id/new_folder"
             style="?attr/buttonBarButtonStyle"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:layout_weight="1"
             android:text="@string/smb_new_folder" />
     </LinearLayout>
 </LinearLayout>

@@ -134,6 +134,15 @@ public class SmbFile extends UniFile {
         return old;
     }
 
+    /**
+     * SMBJ surfaces transport failures as runtime exceptions (SMBRuntimeException /
+     * TransportException) rather than IOException. Normalize so callers' catch(IOException)
+     * handles them instead of the uncaught exception killing the process.
+     */
+    private static IOException asIOException(RuntimeException e) {
+        return new IOException("SMB operation failed", e);
+    }
+
     @NonNull
     private DiskShare getShare() throws IOException {
         if (sSharedManager != null && sSharedManager.isConnected()
@@ -631,6 +640,8 @@ public class SmbFile extends UniFile {
             }
             final OutputStream delegate = file.getOutputStream();
             return new SmbFileOutputStream(delegate, file);
+        } catch (RuntimeException e) {
+            throw asIOException(e);
         } finally {
             StrictMode.setThreadPolicy(sp);
         }
@@ -656,6 +667,8 @@ public class SmbFile extends UniFile {
             }
             final OutputStream delegate = file.getOutputStream(true);
             return new SmbFileOutputStream(delegate, file);
+        } catch (RuntimeException e) {
+            throw asIOException(e);
         } finally {
             StrictMode.setThreadPolicy(sp);
         }
@@ -702,6 +715,8 @@ public class SmbFile extends UniFile {
                     tempFile.delete();
                 }
             };
+        } catch (RuntimeException e) {
+            throw asIOException(e);
         } finally {
             StrictMode.setThreadPolicy(sp);
         }
@@ -725,22 +740,46 @@ public class SmbFile extends UniFile {
         }
 
         @Override
-        public void write(int b) throws IOException { mDelegate.write(b); }
+        public void write(int b) throws IOException {
+            try {
+                mDelegate.write(b);
+            } catch (RuntimeException e) {
+                throw asIOException(e);
+            }
+        }
 
         @Override
-        public void write(@NonNull byte[] b, int off, int len) throws IOException { mDelegate.write(b, off, len); }
+        public void write(@NonNull byte[] b, int off, int len) throws IOException {
+            try {
+                mDelegate.write(b, off, len);
+            } catch (RuntimeException e) {
+                throw asIOException(e);
+            }
+        }
 
         @Override
-        public void flush() throws IOException { mDelegate.flush(); }
+        public void flush() throws IOException {
+            try {
+                mDelegate.flush();
+            } catch (RuntimeException e) {
+                throw asIOException(e);
+            }
+        }
 
         @Override
         public void close() throws IOException {
             if (!mClosed) {
                 mClosed = true;
-                mDelegate.close();
+                try {
+                    mDelegate.close();
+                } catch (RuntimeException e) {
+                    throw asIOException(e);
+                }
                 StrictMode.ThreadPolicy sp = relaxStrictMode();
                 try {
                     mFile.close();
+                } catch (RuntimeException e) {
+                    throw asIOException(e);
                 } finally {
                     StrictMode.setThreadPolicy(sp);
                 }
@@ -760,22 +799,46 @@ public class SmbFile extends UniFile {
         }
 
         @Override
-        public int read() throws IOException { return mDelegate.read(); }
+        public int read() throws IOException {
+            try {
+                return mDelegate.read();
+            } catch (RuntimeException e) {
+                throw asIOException(e);
+            }
+        }
 
         @Override
-        public int read(@NonNull byte[] b, int off, int len) throws IOException { return mDelegate.read(b, off, len); }
+        public int read(@NonNull byte[] b, int off, int len) throws IOException {
+            try {
+                return mDelegate.read(b, off, len);
+            } catch (RuntimeException e) {
+                throw asIOException(e);
+            }
+        }
 
         @Override
-        public int available() throws IOException { return mDelegate.available(); }
+        public int available() throws IOException {
+            try {
+                return mDelegate.available();
+            } catch (RuntimeException e) {
+                throw asIOException(e);
+            }
+        }
 
         @Override
         public void close() throws IOException {
             if (!mClosed) {
                 mClosed = true;
-                mDelegate.close();
+                try {
+                    mDelegate.close();
+                } catch (RuntimeException e) {
+                    throw asIOException(e);
+                }
                 StrictMode.ThreadPolicy sp = relaxStrictMode();
                 try {
                     mFile.close();
+                } catch (RuntimeException e) {
+                    throw asIOException(e);
                 } finally {
                     StrictMode.setThreadPolicy(sp);
                 }

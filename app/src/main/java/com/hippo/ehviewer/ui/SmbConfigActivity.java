@@ -17,21 +17,23 @@
 package com.hippo.ehviewer.ui;
 
 import android.content.Intent;
-import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.os.AsyncTask;
 import android.os.Bundle;
 import android.util.Log;
-import android.view.Gravity;
 import android.view.MenuItem;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.content.res.AppCompatResources;
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.drawable.DrawableCompat;
 
 import com.google.android.material.textfield.TextInputEditText;
 import com.hippo.ehviewer.R;
@@ -224,42 +226,41 @@ public class SmbConfigActivity extends ToolbarActivity {
         mDirContainer.removeAllViews();
         if (entries == null) return;
 
-        for (final String[] entry : entries) {
-            final String name = entry[0];
-            final boolean isDir = "dir".equals(entry[1]);
+        int primary = ContextCompat.getColor(this, R.color.colorPrimary);
 
-            TextView tv = new TextView(this);
-            tv.setText(name);
-            tv.setTextSize(18);
-            tv.setTextColor(Color.BLACK);
-            tv.setPadding(48, 24, 48, 24);
-            tv.setBackgroundColor(Color.WHITE);
-            tv.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
-
-            // Add a divider
-            View divider = new View(this);
-            divider.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 1));
-            divider.setBackgroundColor(Color.LTGRAY);
-
-            if (isDir) {
-                tv.setOnClickListener(v -> {
-                    if ("..".equals(name)) {
-                        int lastSlash = mCurrentPath.lastIndexOf('/');
-                        mCurrentPath = lastSlash > 0 ? mCurrentPath.substring(0, lastSlash) : "";
-                    } else {
-                        mCurrentPath = mCurrentPath.isEmpty() ? name : mCurrentPath + "/" + name;
-                    }
-                    mBreadcrumb.setText(mCurrentPath.isEmpty() ? "/" : mCurrentPath);
-                    loadDir();
-                });
-            }
-
-            mDirContainer.addView(tv);
-            mDirContainer.addView(divider);
+        for (String[] entry : entries) {
+            // Directory picker: show directories only, skip individual files
+            if (!"dir".equals(entry[1])) continue;
+            addDirRow(entry, primary);
         }
+    }
+
+    private void addDirRow(final String[] entry, int primary) {
+        final String name = entry[0];
+        View row = getLayoutInflater().inflate(R.layout.item_smb_dir, mDirContainer, false);
+        ImageView icon = row.findViewById(R.id.icon);
+        TextView nameTv = row.findViewById(R.id.name);
+        nameTv.setText(name);
+        icon.setImageDrawable(tint(R.drawable.v_folder_dark_x24, primary));
+        row.setClickable(true);
+        row.setOnClickListener(v -> {
+            if ("..".equals(name)) {
+                int lastSlash = mCurrentPath.lastIndexOf('/');
+                mCurrentPath = lastSlash > 0 ? mCurrentPath.substring(0, lastSlash) : "";
+            } else {
+                mCurrentPath = mCurrentPath.isEmpty() ? name : mCurrentPath + "/" + name;
+            }
+            mBreadcrumb.setText(mCurrentPath.isEmpty() ? "/" : mCurrentPath);
+            loadDir();
+        });
+        mDirContainer.addView(row);
+    }
+
+    private Drawable tint(int drawableRes, int color) {
+        Drawable drawable = DrawableCompat.wrap(
+                AppCompatResources.getDrawable(this, drawableRes)).mutate();
+        DrawableCompat.setTint(drawable, color);
+        return drawable;
     }
 
     private class ConnectTask extends AsyncTask<Void, Void, Boolean> {

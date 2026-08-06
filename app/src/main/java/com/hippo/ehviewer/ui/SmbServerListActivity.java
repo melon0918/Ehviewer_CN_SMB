@@ -17,23 +17,28 @@
 package com.hippo.ehviewer.ui;
 
 import android.content.Intent;
+import android.content.res.TypedArray;
 import android.graphics.Color;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
-import android.view.Gravity;
 import android.view.MenuItem;
 import android.view.View;
-import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AlertDialog;
+import androidx.appcompat.content.res.AppCompatResources;
 import androidx.appcompat.widget.SwitchCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.drawable.DrawableCompat;
 
 import com.hippo.ehviewer.R;
 import com.hippo.ehviewer.Settings;
 import com.hippo.ehviewer.client.SmbServerConfig;
+import com.hippo.unifile.SmbFile;
 
 import java.util.List;
 
@@ -41,6 +46,7 @@ public class SmbServerListActivity extends ToolbarActivity {
 
     private LinearLayout mServerContainer;
     private TextView mEmptyHint;
+    private TextView mServersCount;
     private SwitchCompat mAutoSwitch;
 
     @Override
@@ -52,12 +58,16 @@ public class SmbServerListActivity extends ToolbarActivity {
         mAutoSwitch = findViewById(R.id.auto_switch);
         mServerContainer = findViewById(R.id.server_container);
         mEmptyHint = findViewById(R.id.empty_hint);
+        mServersCount = findViewById(R.id.servers_count);
         Button addBtn = findViewById(R.id.add_server);
 
         mAutoSwitch.setChecked(Settings.getSmbAutoSwitch());
         mAutoSwitch.setOnCheckedChangeListener((buttonView, isChecked) ->
                 Settings.setSmbAutoSwitch(isChecked));
 
+        addBtn.setCompoundDrawablesWithIntrinsicBounds(
+                tint(R.drawable.v_plus_dark_x24,
+                        resolveThemeColor(android.R.attr.textColorSecondary)), null, null, null);
         addBtn.setOnClickListener(v -> {
             Intent intent = new Intent(this, SmbConfigActivity.class);
             startActivityForResult(intent, REQUEST_ADD_SERVER);
@@ -89,6 +99,7 @@ public class SmbServerListActivity extends ToolbarActivity {
     private void refreshServerList() {
         mServerContainer.removeAllViews();
         List<SmbServerConfig> servers = Settings.getSmbServers();
+        mServersCount.setText(getString(R.string.smb_servers_count, servers.size()));
 
         if (servers.isEmpty()) {
             mEmptyHint.setVisibility(View.VISIBLE);
@@ -97,94 +108,83 @@ public class SmbServerListActivity extends ToolbarActivity {
         mEmptyHint.setVisibility(View.GONE);
 
         int activeIndex = Settings.getSmbActiveIndex();
+        int secondary = resolveThemeColor(android.R.attr.textColorSecondary);
+        int primary = ContextCompat.getColor(this, R.color.colorPrimary);
+        int red = ContextCompat.getColor(this, R.color.red_500);
 
         for (int i = 0; i < servers.size(); i++) {
             final int index = i;
             SmbServerConfig config = servers.get(i);
             boolean isActive = (i == activeIndex);
 
-            // Server item container
-            LinearLayout item = new LinearLayout(this);
-            item.setOrientation(LinearLayout.VERTICAL);
-            item.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT));
+            View item = getLayoutInflater().inflate(R.layout.item_smb_server, mServerContainer, false);
+            TextView avatar = item.findViewById(R.id.avatar);
+            TextView title = item.findViewById(R.id.title);
+            TextView subtitle = item.findViewById(R.id.subtitle);
+            TextView activeBadge = item.findViewById(R.id.active_badge);
+            ImageButton activateBtn = item.findViewById(R.id.btn_activate);
+            ImageButton editBtn = item.findViewById(R.id.btn_edit);
+            ImageButton deleteBtn = item.findViewById(R.id.btn_delete);
+            View content = item.findViewById(R.id.content);
 
-            // Top row: server info + active badge
-            LinearLayout infoRow = new LinearLayout(this);
-            infoRow.setOrientation(LinearLayout.HORIZONTAL);
-            infoRow.setGravity(Gravity.CENTER_VERTICAL);
-            infoRow.setPadding(8, 12, 8, 4);
+            String host = config.host;
+            avatar.setText(host.isEmpty() ? "?" : host.substring(0, 1).toUpperCase());
+            avatar.setBackgroundResource(isActive
+                    ? R.drawable.bg_circle_smb : R.drawable.bg_circle_smb_inactive);
 
-            // Active indicator + server info (click to edit)
-            TextView info = new TextView(this);
-            String prefix = isActive ? "> " : "  ";
-            info.setText(prefix + config.host + "/" + config.share);
-            info.setTextSize(16);
-            info.setSingleLine(true);
-            info.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            info.setLayoutParams(new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            info.setOnClickListener(v -> {
-                Intent intent = new Intent(this, SmbConfigActivity.class);
-                intent.putExtra(SmbConfigActivity.EXTRA_SERVER_INDEX, index);
-                startActivityForResult(intent, REQUEST_EDIT_SERVER);
-            });
+            title.setText(host + "/" + config.share);
 
-            infoRow.addView(info);
-            item.addView(infoRow);
+            StringBuilder subtitleText = new StringBuilder();
+            if (config.username != null && !config.username.isEmpty()) {
+                subtitleText.append(config.username).append(" · ");
+            }
+            String path = config.path;
+            subtitleText.append(path == null || path.isEmpty() ? "/" : path);
+            subtitle.setText(subtitleText.toString());
 
-            // Bottom row: action buttons
-            LinearLayout actionRow = new LinearLayout(this);
-            actionRow.setOrientation(LinearLayout.HORIZONTAL);
-            actionRow.setGravity(Gravity.CENTER_VERTICAL);
-            actionRow.setPadding(8, 0, 8, 8);
-
-            if (!isActive) {
-                Button activateBtn = new Button(this);
-                activateBtn.setText(R.string.smb_active_server);
-                activateBtn.setMinWidth(0);
-                activateBtn.setMinimumWidth(0);
-                activateBtn.setPadding(16, 4, 16, 4);
+            if (isActive) {
+                activeBadge.setVisibility(View.VISIBLE);
+                activeBadge.setText(R.string.smb_current);
+            } else {
+                activateBtn.setVisibility(View.VISIBLE);
+                activateBtn.setImageDrawable(tint(R.drawable.v_check_dark_x24, primary));
                 activateBtn.setOnClickListener(v -> {
                     Settings.setSmbActiveIndex(index);
-                    com.hippo.unifile.SmbFile.disconnectShared();
+                    SmbFile.disconnectShared();
                     refreshServerList();
                 });
-                actionRow.addView(activateBtn);
             }
 
-            Button editBtn = new Button(this);
-            editBtn.setText(R.string.smb_edit_server);
-            editBtn.setMinWidth(0);
-            editBtn.setMinimumWidth(0);
-            editBtn.setPadding(16, 4, 16, 4);
-            editBtn.setOnClickListener(v -> {
-                Intent intent = new Intent(this, SmbConfigActivity.class);
-                intent.putExtra(SmbConfigActivity.EXTRA_SERVER_INDEX, index);
-                startActivityForResult(intent, REQUEST_EDIT_SERVER);
-            });
+            editBtn.setImageDrawable(tint(R.drawable.v_pencil_dark_x24, secondary));
+            editBtn.setOnClickListener(v -> editServer(index));
 
-            Button deleteBtn = new Button(this);
-            deleteBtn.setText(R.string.smb_delete_server);
-            deleteBtn.setMinWidth(0);
-            deleteBtn.setMinimumWidth(0);
-            deleteBtn.setPadding(16, 4, 16, 4);
+            deleteBtn.setImageDrawable(tint(R.drawable.v_delete_red_x24, red));
             deleteBtn.setOnClickListener(v -> showDeleteConfirmDialog(index));
 
-            actionRow.addView(editBtn);
-            actionRow.addView(deleteBtn);
-            item.addView(actionRow);
-
-            // Divider
-            View divider = new View(this);
-            divider.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 1));
-            divider.setBackgroundColor(Color.LTGRAY);
-            item.addView(divider);
+            content.setOnClickListener(v -> editServer(index));
 
             mServerContainer.addView(item);
         }
+    }
+
+    private void editServer(int index) {
+        Intent intent = new Intent(this, SmbConfigActivity.class);
+        intent.putExtra(SmbConfigActivity.EXTRA_SERVER_INDEX, index);
+        startActivityForResult(intent, REQUEST_EDIT_SERVER);
+    }
+
+    private Drawable tint(int drawableRes, int color) {
+        Drawable drawable = DrawableCompat.wrap(
+                AppCompatResources.getDrawable(this, drawableRes)).mutate();
+        DrawableCompat.setTint(drawable, color);
+        return drawable;
+    }
+
+    private int resolveThemeColor(int attr) {
+        TypedArray ta = getTheme().obtainStyledAttributes(new int[]{attr});
+        int color = ta.getColor(0, Color.TRANSPARENT);
+        ta.recycle();
+        return color;
     }
 
     private void showDeleteConfirmDialog(int index) {
@@ -219,15 +219,15 @@ public class SmbServerListActivity extends ToolbarActivity {
         int activeIndex = Settings.getSmbActiveIndex();
         if (servers.isEmpty()) {
             Settings.setSmbEnabled(false);
-            com.hippo.unifile.SmbFile.disconnectShared();
+            SmbFile.disconnectShared();
         } else if (activeIndex >= servers.size()) {
             Settings.setSmbActiveIndex(0);
-            com.hippo.unifile.SmbFile.disconnectShared();
+            SmbFile.disconnectShared();
         } else if (activeIndex == deleteIndex) {
             // Deleted the active server; move to index 0 (if available)
             if (!servers.isEmpty()) {
                 Settings.setSmbActiveIndex(0);
-                com.hippo.unifile.SmbFile.disconnectShared();
+                SmbFile.disconnectShared();
             }
         }
 

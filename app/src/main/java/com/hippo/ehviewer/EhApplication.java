@@ -648,11 +648,6 @@ public class EhApplication extends RecordingApplication {
         return application.mFavouriteStatusRouter;
     }
 
-    @NonNull
-    public static String getDeveloperEmail() {
-        return "xiaojieonly$foxmail.com".replace('$', '@');
-    }
-
     public void registerActivity(Activity activity) {
         mActivityList.add(activity);
     }

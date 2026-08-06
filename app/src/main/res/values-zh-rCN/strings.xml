@@ -665,14 +665,6 @@
     <string name="settings_about_issue_help">问题帮助</string>
     <string name="settings_about_license">开源许可</string>
     <string name="settings_about_license_summary">EhViewer 的诞生离不开许多开源项目</string>
-    <string name="settings_about_donate">捐赠</string>
-    <string name="settings_about_donate_message">你的捐赠不能为你带来特权，但能帮助我继续维护这个应用。</string>
-    <string name="settings_about_donate_alipay">邮箱</string>
-    <string name="settings_about_donate_paypal">PayPal</string>
-    <string name="settings_about_donate_guide">支持指南</string>
-    <string name="settings_about_donate_open">打开</string>
-    <string name="settings_about_donate_copy">复制邮箱</string>
-    <string name="settings_about_donate_copied">已复制</string>
     <string name="settings_privacy_enable_analytics">启用数据统计</string>
     <string name="settings_privacy_about_analytics">关于数据统计</string>
     <string name="settings_about_version">版本号</string>
@@ -976,6 +968,21 @@
     <string name="imported_archive_category">本地导入</string>
 
     <!-- SMB Remote Storage -->
+    <string name="smb_config">SMB 远程存储</string>
+    <string name="smb_host">服务器地址</string>
+    <string name="smb_share">共享名称</string>
+    <string name="smb_username">用户名（可选）</string>
+    <string name="smb_password">密码（可选）</string>
+    <string name="smb_connect">连接</string>
+    <string name="smb_connecting">连接中…</string>
+    <string name="smb_connected">已连接</string>
+    <string name="smb_connect_failed">连接失败</string>
+    <string name="smb_select_dir">选择此目录</string>
+    <string name="smb_new_folder">新建文件夹</string>
+    <string name="smb_create_folder_failed">创建文件夹失败</string>
+    <string name="smb_dir_selected">已选择 SMB 下载目录</string>
+    <string name="smb_list_failed">目录列表获取失败</string>
+    <string name="smb_error_required">此项必填</string>
     <string name="smb_enable_title">SMB 远程存储</string>
     <string name="smb_enable_summary_on">从 SMB 服务器下载和阅读</string>
     <string name="smb_enable_summary_off">使用本地存储</string>
@@ -997,5 +1004,8 @@
     <string name="smb_active_server">设为活跃</string>
     <string name="smb_no_servers_configured">暂无 SMB 服务器，点击添加</string>
     <string name="smb_checking">正在检测 SMB 服务器…</string>
+    <string name="smb_current">当前</string>
+    <string name="smb_servers_count">%1$d 台服务器</string>
+    <string name="smb_current_dir">当前目录</string>
 
 </resources>

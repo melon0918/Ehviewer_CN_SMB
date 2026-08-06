@@ -47,15 +47,16 @@ public class SmbConnectionManager {
     private DiskShare mShare;
 
     /**
-     * Connect to an SMB share with fast failure (no retries, short timeout).
-     * Used for runtime reconnects where we need to fail fast instead of ANR.
+     * Connect to an SMB share with a single attempt (no retry/backoff).
+     * Used by {@link SmbFile} as the primary data connection for downloads,
+     * so it carries the same I/O timeouts as {@link #connect}.
      */
     public synchronized DiskShare connectFast(String host, String share, String username, String password)
             throws IOException {
         disconnect();
         SmbConfig config = SmbConfig.builder()
-                .withTimeout(2000, TimeUnit.MILLISECONDS)
-                .withSoTimeout(5000, TimeUnit.MILLISECONDS)
+                .withTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .withSoTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .build();
         mClient = new SMBClient(config);
         mConnection = mClient.connect(host, 445);
