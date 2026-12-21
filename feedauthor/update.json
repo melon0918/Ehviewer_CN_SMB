@@ -1,16 +1,15 @@
 {
-  "version": "2.2",
-  "versionCode": 112,
+  "version": "2.3",
+  "versionCode": 113,
   "mustUpdate": false,
   "updateContent": {
     "fileDownloadUrl": "",
-    "title": "EhViewer_CN_SMB V2.2",
+    "title": "EhViewer_CN_SMB V2.3",
     "content": [
-      "基于 Ehviewer_CN_SXJ，加入 SMB 远程存储支持",
-      "多 SMB 服务器 + 自动故障切换",
-      "修复多线程下载 SMB 时的崩溃问题",
-      "SMB 管理界面 UI 打磨",
-      "更新检测与关于页信息更新"
+      "基于上游 Ehviewer_CN_SXJ 2.0.2.11（含表站图床 Host 修复、详情页新版雪碧图预览修正及多项稳定性改进）",
+      "修复 SMB 超长或特殊标题画廊无法创建目录导致的下载失败（自动 200B 安全截断并向下兼容既有旧目录）",
+      "优化 SMB 阅读速度：新增画廊目录缓存、128 MiB 本地磁盘 LRU 缓存与 3 线程顺序预加载",
+      "保留多 SMB 服务器管理、故障自动/手动切换与去原作者化定制"
     ]
   }
 }

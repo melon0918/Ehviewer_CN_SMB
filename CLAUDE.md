@@ -21,7 +21,7 @@
 - 每完成一个 Step 更新一次 devlog
 - 每 Step 结束后确保项目可编译
 - 前一步完成并验证后再进入下一步
-- **当前阶段**: Phase 5 (健康检测与故障切换) 已完成, 待 Phase 6 打磨
+- **当前阶段**: `v2.3` (基于上游 `Ehviewer_CN_SXJ 2.0.2.11`)，已完成上游升级、SMB 200B 路径净化与老目录兼容、SMB 目录缓存与 3 线程顺序预加载优化
 
 ### 开发约束
 - **不修改** SpiderDen.java / DownloadManager.java / SpiderQueen.java / GalleryProvider2.java
@@ -39,7 +39,8 @@
 | 文件 | 说明 |
 |------|------|
 | `SmbConnectionManager.java` | SMB 连接管理 (connect/connectFast/disconnect/isConnected/healthCheck) |
-| `SmbFile.java` | UniFile SMB 实现 (22 个抽象方法, 全局共享连接) |
+| `SmbFile.java` | UniFile SMB 实现 (22 个抽象方法, 全局共享连接, 200B 路径净化与老目录懒兼容, 目录缓存与预取调度) |
+| `SmbReadCache.java` | SMB 本地 128 MiB 磁盘 LRU 缓存、画廊目录清单缓存与 3 线程并发优先级预取器 (纯 Java, 兼容 API 23) |
 | `SmbUriHandler.java` | `smb://` URI 解析 |
 | `SmbServerConfig.java` | 服务器配置 POJO, fastjson 序列化 |
 | `SmbServerListActivity.java` | 多服务器管理 UI |

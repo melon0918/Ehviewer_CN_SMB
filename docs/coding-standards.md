@@ -110,7 +110,7 @@ DiskShare 已有的方法:
 enum 使用:
   EnumSet.of(A, B)  ← 正确
   EnumSet.of(A | B) ← 错误 (编译错误)
-  
+
 FileAttributes.FILE_ATTRIBUTE_DIRECTORY 是枚举值, 判断目录用:
   (entry.getFileAttributes() & FileAttributes.FILE_ATTRIBUTE_DIRECTORY.getValue()) != 0
 ```

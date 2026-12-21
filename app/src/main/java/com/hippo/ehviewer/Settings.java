@@ -43,6 +43,7 @@ import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.ui.CommonOperations;
 import com.hippo.ehviewer.ui.scene.gallery.list.GalleryListScene;
 import com.hippo.lib.glgallery.GalleryView;
+import com.hippo.ehviewer.util.ReadingRefreshRate;
 import com.hippo.unifile.UniFile;
 import com.hippo.util.ExceptionUtils;
 import com.hippo.lib.yorozuya.AssertUtils;
@@ -105,35 +106,72 @@ public class Settings {
         return ehConfig;
     }
 
-    public static GalleryInfo getArchiverDownload(long downloadId){
-        String s = sArchiverPre.getString(String.valueOf(downloadId),"");
+    /** 按应用内 taskId 读取归档任务对应的画廊信息。 */
+    public static GalleryInfo getArchiverDownload(long taskId){
+        String s = sArchiverPre.getString(String.valueOf(taskId),"");
         if (s.isEmpty()){
             return null;
         }
         return GalleryInfo.galleryInfoFromJson(JSONObject.parseObject(s));
     }
 
-    public static void putArchiverDownload(long downloadId,GalleryInfo info){
-        sArchiverPre.edit().putString(String.valueOf(downloadId),info.toJson().toJSONString()).apply();
+    public static void putArchiverDownload(long taskId,GalleryInfo info){
+        sArchiverPre.edit().putString(String.valueOf(taskId),info.toJson().toJSONString()).apply();
     }
 
-    public static boolean deleteArchiverDownload(long downloadId){
-        return sArchiverPre.edit().remove(String.valueOf(downloadId)).commit();
+    public static boolean deleteArchiverDownload(long taskId){
+        return sArchiverPre.edit().remove(String.valueOf(taskId)).commit();
     }
 
     public static long getArchiverDownloadId(long gid){
         return sArchiverPre.getLong(gid+"DId",-1L);
     }
 
-    public static void putArchiverDownloadId(long gid,long downloadId){
-        sArchiverPre.edit().putLong(gid+"DId",downloadId).apply();
+    public static void putArchiverDownloadId(long gid,long taskId){
+        sArchiverPre.edit().putLong(gid+"DId",taskId).apply();
     }
 
     public static boolean deleteArchiverDownloadId(long gid){
         return sArchiverPre.edit().remove(gid+"DId").commit();
     }
 
-    /** 是否存在尚未导入完成的归档 DownloadManager 任务。 */
+    public static String getArchiverDownloadUrl(long taskId) {
+        return sArchiverPre.getString(taskId + "Url", "");
+    }
+
+    public static void putArchiverDownloadUrl(long taskId, String url) {
+        sArchiverPre.edit().putString(taskId + "Url", url).apply();
+    }
+
+    public static boolean deleteArchiverDownloadUrl(long taskId) {
+        return sArchiverPre.edit().remove(taskId + "Url").commit();
+    }
+
+    public static boolean getArchiverDownloadPaused(long taskId) {
+        return sArchiverPre.getBoolean(taskId + "Paused", false);
+    }
+
+    public static void putArchiverDownloadPaused(long taskId, boolean paused) {
+        sArchiverPre.edit().putBoolean(taskId + "Paused", paused).apply();
+    }
+
+    public static boolean deleteArchiverDownloadPaused(long taskId) {
+        return sArchiverPre.edit().remove(taskId + "Paused").commit();
+    }
+
+    public static long getArchiverDownloadTotal(long taskId) {
+        return sArchiverPre.getLong(taskId + "Total", -1L);
+    }
+
+    public static void putArchiverDownloadTotal(long taskId, long total) {
+        sArchiverPre.edit().putLong(taskId + "Total", total).apply();
+    }
+
+    public static boolean deleteArchiverDownloadTotal(long taskId) {
+        return sArchiverPre.edit().remove(taskId + "Total").commit();
+    }
+
+    /** 是否存在尚未导入完成的归档下载任务。 */
     public static boolean hasPendingArchiverDownloads() {
         if (sArchiverPre == null) {
             return false;
@@ -146,7 +184,7 @@ public class Settings {
         return false;
     }
 
-    /** 所有进行中的归档 downloadId（来自 gid+DId 键）。 */
+    /** 所有进行中的归档 taskId（来自 gid+DId 键）。 */
     @NonNull
     public static long[] getPendingArchiverDownloadIds() {
         if (sArchiverPre == null) {
@@ -555,6 +593,18 @@ public class Settings {
         putIntToStr(KEY_SCREEN_ROTATION, value);
     }
 
+    public static final String KEY_READING_REFRESH_RATE = "reading_refresh_rate";
+    private static final int DEFAULT_READING_REFRESH_RATE = 0;
+
+    public static int getReadingRefreshRateHz() {
+        return ReadingRefreshRate.sanitize(
+                getIntFromStr(KEY_READING_REFRESH_RATE, DEFAULT_READING_REFRESH_RATE));
+    }
+
+    public static void putReadingRefreshRateHz(int value) {
+        putIntToStr(KEY_READING_REFRESH_RATE, ReadingRefreshRate.sanitize(value));
+    }
+
     private static final String KEY_READING_DIRECTION = "reading_direction";
     private static final int DEFAULT_READING_DIRECTION = GalleryView.LAYOUT_RIGHT_TO_LEFT;
 
@@ -782,6 +832,17 @@ public class Settings {
 
     public static boolean getMediaScan() {
         return getBoolean(KEY_MEDIA_SCAN, DEFAULT_MEDIA_SCAN);
+    }
+
+    public static final String KEY_SYNC_DOWNLOAD_WHILE_READING = "sync_download_while_reading";
+    private static final boolean DEFAULT_SYNC_DOWNLOAD_WHILE_READING = false;
+
+    public static boolean getSyncDownloadWhileReading() {
+        return getBoolean(KEY_SYNC_DOWNLOAD_WHILE_READING, DEFAULT_SYNC_DOWNLOAD_WHILE_READING);
+    }
+
+    public static void putSyncDownloadWhileReading(boolean value) {
+        putBoolean(KEY_SYNC_DOWNLOAD_WHILE_READING, value);
     }
 
     private static final String KEY_RECENT_DOWNLOAD_LABEL = "recent_download_label";
@@ -1710,11 +1771,19 @@ public class Settings {
 
     public static final String KEY_DOWNLOAD_TIMEOUT = "download_timeout";
 
-    public static int DEFAULT_DOWNLOAD_TIMEOUT = 0;
+    public static int DEFAULT_DOWNLOAD_TIMEOUT = 10;
 
     public static int getDownloadTimeout() {
-        int size = getIntFromStr(KEY_DOWNLOAD_TIMEOUT, DEFAULT_DOWNLOAD_TIMEOUT);
-        return Math.max(size, DEFAULT_DOWNLOAD_TIMEOUT);
+        int timeout = getIntFromStr(KEY_DOWNLOAD_TIMEOUT, DEFAULT_DOWNLOAD_TIMEOUT);
+        return timeout < 0 ? DEFAULT_DOWNLOAD_TIMEOUT : timeout;
+    }
+
+    /**
+     * 实际用来中断卡住请求的秒数。0 表示沿用默认 10 秒，避免 OkHttp 把 0 当成不限时。
+     */
+    public static int getEffectiveDownloadTimeout() {
+        int timeout = getDownloadTimeout();
+        return timeout <= 0 ? DEFAULT_DOWNLOAD_TIMEOUT : timeout;
     }
 
     public static void setDownloadTimeout(int value) {

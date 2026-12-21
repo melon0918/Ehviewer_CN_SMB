@@ -57,6 +57,9 @@ public class SmbConnectionManager {
         SmbConfig config = SmbConfig.builder()
                 .withTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                 .withSoTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                .withReadBufferSize(1024 * 1024)
+                .withWriteBufferSize(1024 * 1024)
+                .withMultiProtocolNegotiate(true)
                 .build();
         mClient = new SMBClient(config);
         mConnection = mClient.connect(host, 445);
@@ -89,6 +92,9 @@ public class SmbConnectionManager {
                 SmbConfig config = SmbConfig.builder()
                         .withTimeout(CONNECT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                         .withSoTimeout(READ_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        .withReadBufferSize(1024 * 1024)
+                        .withWriteBufferSize(1024 * 1024)
+                        .withMultiProtocolNegotiate(true)
                         .build();
                 mClient = new SMBClient(config);
                 mConnection = mClient.connect(host, 445);

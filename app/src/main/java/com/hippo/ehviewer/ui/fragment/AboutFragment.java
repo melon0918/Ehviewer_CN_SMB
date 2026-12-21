@@ -25,32 +25,17 @@ import androidx.preference.Preference;
 import com.hippo.ehviewer.R;
 import com.hippo.ehviewer.updater.AppUpdater;
 
-public class AboutFragment extends BasePreferenceFragmentCompat
-        implements Preference.OnPreferenceClickListener {
-
-    private static final String KEY_AUTHOR = "author";
-    private static final String KEY_CHECK_FOR_UPDATES = "check_for_updates";
-
+public class AboutFragment extends BasePreferenceFragmentCompat {
     @Override
     public void onCreatePreferences(@Nullable Bundle savedInstanceState, @Nullable String rootKey) {
-        addPreferencesFromResource(R.xml.about_settings);
-
-        Preference author = findPreference(KEY_AUTHOR);
-        Preference checkForUpdate = findPreference(KEY_CHECK_FOR_UPDATES);
-
-        // Author row is display-only (no email action)
-        author.setSummary(getString(R.string.settings_about_author_summary));
-
-        checkForUpdate.setOnPreferenceClickListener(this);
-    }
-
-    @Override
-    public boolean onPreferenceClick(Preference preference) {
-        String key = preference.getKey();
-        Activity activity = getActivity();
-        if (KEY_CHECK_FOR_UPDATES.equals(key) && activity != null) {
-            AppUpdater.update(activity, true);
+        setPreferencesFromResource(R.xml.about_settings, rootKey);
+        Preference update = findPreference("check_for_updates");
+        if (update != null) {
+            update.setOnPreferenceClickListener(preference -> {
+                Activity activity = getActivity();
+                if (activity != null) AppUpdater.update(activity, true);
+                return true;
+            });
         }
-        return true;
     }
 }

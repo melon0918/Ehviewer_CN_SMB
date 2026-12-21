@@ -28,9 +28,6 @@ comp_err*.txt
 comp_out*.txt
 err*.txt
 crash_log.txt
-my_changes.txt
-test.key
-/build/
 /app/build/
 /release/
 gradle-daemon-jvm.properties

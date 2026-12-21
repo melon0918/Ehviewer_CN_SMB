@@ -2,19 +2,29 @@ pluginManagement {
     repositories {
         gradlePluginPortal()
         google()
-        maven { url 'https://maven.aliyun.com/repository/public' }
-        maven { url 'https://maven.aliyun.com/repository/gradle-plugin' }
         mavenCentral()
+        maven { url "https://maven.aliyun.com/repository/google" }
+        maven { url "https://maven.aliyun.com/repository/gradle-plugin" }
+        maven { url "https://maven.aliyun.com/repository/public" }
     }
 
 }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        // Use the HTTPS mirror for the KAPT artifact that fails to transfer from Central here.
+        exclusiveContent {
+            forRepository {
+                maven { url "https://maven.aliyun.com/repository/central" }
+            }
+            filter {
+                includeModule("org.jetbrains.kotlin", "kotlin-annotation-processing-gradle")
+            }
+        }
         google()
-        maven { url 'https://maven.aliyun.com/repository/google' }
-        maven { url 'https://maven.aliyun.com/repository/public' }
         mavenCentral()
+        maven { url "https://maven.aliyun.com/repository/google" }
+        maven { url "https://maven.aliyun.com/repository/public" }
         maven { url "https://jitpack.io" }
     }
 }

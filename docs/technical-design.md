@@ -264,7 +264,7 @@ EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ | SMB2ShareAccess.FILE_SHARE_WRITE)
 ```
 SmbServerConfig (POJO, fastjson 序列化)
   - host: String
-  - share: String  
+  - share: String
   - path: String ("/" 默认)
   - username: String
   - password: String (不参与 JSON 序列化, 在 EncryptedSharedPreferences 中以索引键存储)

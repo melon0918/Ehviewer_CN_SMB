@@ -20,6 +20,7 @@ import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StrictMode;
+import android.os.SystemClock;
 import android.util.Log;
 import android.webkit.MimeTypeMap;
 
@@ -27,6 +28,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 import com.hierynomus.msdtyp.AccessMask;
+import com.hierynomus.mserref.NtStatus;
 import com.hierynomus.msfscc.FileAttributes;
 import com.hierynomus.msfscc.fileinformation.FileBasicInformation;
 import com.hierynomus.msfscc.fileinformation.FileIdBothDirectoryInformation;
@@ -34,6 +36,7 @@ import com.hierynomus.msfscc.fileinformation.FileStandardInformation;
 import com.hierynomus.mssmb2.SMB2CreateDisposition;
 import com.hierynomus.mssmb2.SMB2CreateOptions;
 import com.hierynomus.mssmb2.SMB2ShareAccess;
+import com.hierynomus.mssmb2.SMBApiException;
 import com.hierynomus.smbj.share.DiskShare;
 import com.hippo.ehviewer.client.SmbConnectionManager;
 
@@ -45,7 +48,10 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 public class SmbFile extends UniFile {
@@ -55,21 +61,58 @@ public class SmbFile extends UniFile {
     private static final long CONNECT_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(15);
     private static final long READ_TIMEOUT_MS = TimeUnit.SECONDS.toMillis(30);
 
+    static final int MAX_SMB_COMPONENT_BYTES = 200;
+    private static final int MAX_LEGACY_COMPONENT_BYTES = 216;
+
     private static final Object sLock = new Object();
     private static SmbConnectionManager sSharedManager;
     private static String sConnectHost;
     private static String sConnectShare;
     private static String sConnectUsername;
     private static String sConnectPassword;
-    private static File sTempDir;
-    private static final Handler sCleanupHandler = new Handler(Looper.getMainLooper());
+    private static volatile File sTempDir;
+    private static SmbReadCache sReadCache;
+    private static boolean sReadCacheUnavailable;
+    private static long sShareGeneration;
+    private static final SmbReadCache.Directories sDirEntriesCache =
+            new SmbReadCache.Directories(16, 300_000);
+    private static final SmbReadCache.Prefetcher sPrefetch = new SmbReadCache.Prefetcher();
+    private static final Map<String, Integer> sWriters = new HashMap<>();
+
+    public interface PrefetchCountProvider { int count(); }
+    private static volatile PrefetchCountProvider sPrefetchCount = () -> 5;
+
+    public static void setPrefetchCountProvider(@NonNull PrefetchCountProvider provider) {
+        sPrefetchCount = provider;
+    }
+
+    private static SmbReadCache readCacheLocked() {
+        if (sReadCache == null && sTempDir != null && !sReadCacheUnavailable) {
+            try {
+                sReadCache = new SmbReadCache(new File(sTempDir, "smb_read_cache"), SmbReadCache.MAX_BYTES);
+            } catch (IOException e) {
+                sReadCacheUnavailable = true;
+                Log.w(TAG, "SMB disk cache unavailable; using temporary files");
+            }
+        }
+        return sReadCache;
+    }
+    // All connection and resolution state is guarded by sLock.
+    private static final Map<String, String> sResolvedPathCache = new HashMap<>();
 
     /**
      * Set the directory for SMB temporary files (e.g. context.getCacheDir()).
      * If not set, system default temp directory is used.
      */
     public static void setTempDir(@NonNull File dir) {
-        sTempDir = dir;
+        synchronized (sLock) {
+            if (!dir.equals(sTempDir)) {
+                sTempDir = dir;
+                sReadCache = null;
+                sReadCacheUnavailable = false;
+                sPrefetch.clear();
+            }
+        }
     }
 
     /**
@@ -77,11 +120,14 @@ public class SmbFile extends UniFile {
      */
     public static void cleanTempFiles() {
         if (sTempDir == null) return;
-        File[] files = sTempDir.listFiles();
-        if (files == null) return;
-        for (File f : files) {
-            if (f.isFile() && f.getName().startsWith("smb_")) {
-                f.delete();
+        synchronized (sLock) {
+            readCacheLocked(); // Initialization clears orphan .part files exactly once.
+            File[] files = sTempDir.listFiles();
+            if (files == null) return;
+            for (File f : files) {
+                if (f.isFile() && f.getName().startsWith("smb_") && f.getName().endsWith(".img")) {
+                    f.delete();
+                }
             }
         }
     }
@@ -89,6 +135,7 @@ public class SmbFile extends UniFile {
     private final String mHost;
     private final String mShare;
     private final String mPath;
+    private final String mSafePath;
     private final String mUsername;
     private final String mPassword;
 
@@ -98,20 +145,186 @@ public class SmbFile extends UniFile {
         mHost = host;
         mShare = share;
         mPath = normalizePath(path);
+        mSafePath = sanitizeSmbPath(mPath);
         mUsername = username;
         mPassword = password;
     }
 
     @NonNull
     private static String normalizePath(@NonNull String path) {
-        String normalized = path.replace('\\', '/');
+        String normalized = path.replace('\\', '/').replaceAll("/+", "/");
         if (!normalized.startsWith("/")) {
             normalized = "/" + normalized;
         }
-        if (normalized.length() > 1 && normalized.endsWith("/")) {
-            normalized = normalized.substring(0, normalized.length() - 1);
+        return normalized.length() > 1 && normalized.endsWith("/")
+                ? normalized.substring(0, normalized.length() - 1) : normalized;
+    }
+
+    private static boolean isForbidden(int cp) {
+        return cp < 0x20 || cp == 0x7f || (cp >= 0xd800 && cp <= 0xdfff)
+                || ":*?\"<>|\\/".indexOf(cp) >= 0;
+    }
+
+    private static boolean isTrailingChar(int cp) {
+        return cp == ' ' || cp == '.';
+    }
+
+    private static int utf8Width(int cp) {
+        return cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    }
+
+    private static int utf8Length(String value) {
+        int bytes = 0;
+        for (int i = 0; i < value.length();) {
+            int cp = value.codePointAt(i);
+            bytes += utf8Width(cp);
+            i += Character.charCount(cp);
         }
-        return normalized;
+        return bytes;
+    }
+
+    private static String stripTrailing(String name) {
+        int end = name.length();
+        while (end > 0 && isTrailingChar(name.charAt(end - 1))) {
+            end--;
+        }
+        return name.substring(0, end);
+    }
+
+    private static int extensionStart(String name) {
+        int dot = name.lastIndexOf('.');
+        int length = name.length() - dot - 1;
+        if (name.charAt(0) == '.' || dot <= 0 || length < 1 || length > 10) {
+            return name.length();
+        }
+        for (int i = dot + 1; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (!(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9')) {
+                return name.length();
+            }
+        }
+        return dot;
+    }
+
+    static String sanitizeSmbComponent(String name, int maxUtf8Bytes) {
+        if (maxUtf8Bytes < 1) throw new IllegalArgumentException("SMB byte limit must be positive");
+        StringBuilder filtered = new StringBuilder(name.length());
+        for (int i = 0; i < name.length();) {
+            int cp = name.codePointAt(i);
+            if (!isForbidden(cp)) filtered.appendCodePoint(cp);
+            i += Character.charCount(cp);
+        }
+        String clean = stripTrailing(filtered.toString());
+        if (clean.isEmpty()) return "_";
+        if (utf8Length(clean) <= maxUtf8Bytes) return clean;
+
+        int dot = extensionStart(clean);
+        String suffix = clean.substring(dot);
+        if (suffix.length() >= maxUtf8Bytes) {
+            dot = clean.length();
+            suffix = "";
+        }
+        int remaining = maxUtf8Bytes - suffix.length();
+        int end = 0;
+        while (end < dot) {
+            int cp = clean.codePointAt(end);
+            int width = utf8Width(cp);
+            if (width > remaining) break;
+            remaining -= width;
+            end += Character.charCount(cp);
+        }
+        String stem = stripTrailing(clean.substring(0, end));
+        return (stem.isEmpty() ? "_" : stem) + suffix;
+    }
+
+    private static String sanitizeSmbPath(String path) {
+        if ("/".equals(path)) return path;
+        StringBuilder safe = new StringBuilder(path.length());
+        for (String segment : path.substring(1).split("/")) {
+            safe.append('/').append(sanitizeSmbComponent(segment, MAX_SMB_COMPONENT_BYTES));
+        }
+        return safe.toString();
+    }
+
+    private static boolean canProbeLegacy(String name) {
+        int bytes = utf8Length(name);
+        if (bytes <= MAX_SMB_COMPONENT_BYTES || bytes > MAX_LEGACY_COMPONENT_BYTES
+                || isTrailingChar(name.charAt(name.length() - 1))) {
+            return false;
+        }
+        for (int i = 0; i < name.length();) {
+            int cp = name.codePointAt(i);
+            if (isForbidden(cp)) return false;
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    private static boolean legacyExists(DiskShare share, String path, boolean leaf) {
+        try {
+            return share.folderExists(path) || (leaf && share.fileExists(path));
+        } catch (SMBApiException e) {
+            // Some servers reject a missing over-limit name rather than returning not found.
+            if (e.getStatus() == NtStatus.STATUS_OBJECT_NAME_INVALID
+                    || e.getStatus() == NtStatus.STATUS_NAME_TOO_LONG) {
+                return false;
+            }
+            throw e; // Never cache a fallback on transport or authorization failures.
+        }
+    }
+
+    @FunctionalInterface
+    interface LegacyProbe {
+        boolean exists(String path, boolean leaf);
+    }
+
+    static String resolvePath(String raw, String safe, String scope,
+                              Map<String, String> cache, LegacyProbe probe) {
+        if (raw.equals(safe)) return raw;
+
+        String[] original = raw.substring(1).split("/");
+        String[] sanitized = safe.substring(1).split("/");
+        String parent = "";
+        for (int i = 0; i < original.length; i++) {
+            String candidateRaw = parent + "/" + original[i];
+            if (original[i].equals(sanitized[i])) {
+                parent = candidateRaw;
+                continue;
+            }
+            String key = scope + candidateRaw;
+            String resolved = cache.get(key);
+            if (resolved == null) {
+                resolved = canProbeLegacy(original[i]) && probe.exists(candidateRaw, i == original.length - 1)
+                        ? candidateRaw : parent + "/" + sanitized[i];
+                cache.put(key, resolved);
+            }
+            parent = resolved;
+        }
+        return parent;
+    }
+
+    private String cacheScope() {
+        return mHost + "|" + mShare + "|";
+    }
+
+    // Called only after opening the share, under sLock.
+    private String resolvePath(DiskShare share) {
+        return resolvePath(mPath, mSafePath, cacheScope(), sResolvedPathCache,
+                (path, leaf) -> legacyExists(share, path, leaf));
+    }
+
+    private void invalidateResolvedSubtree(String path) {
+        String scope = cacheScope();
+        String key = scope + path;
+        Iterator<Map.Entry<String, String>> it = sResolvedPathCache.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<String, String> entry = it.next();
+            if (entry.getKey().startsWith(scope)
+                    && (entry.getKey().equals(key) || entry.getKey().startsWith(key + "/")
+                    || entry.getValue().equals(path) || entry.getValue().startsWith(path + "/"))) {
+                it.remove();
+            }
+        }
     }
 
     @Nullable
@@ -157,12 +370,18 @@ public class SmbFile extends UniFile {
         final SmbConnectionManager oldManager = sSharedManager;
         sSharedManager = new SmbConnectionManager();
         DiskShare share = sSharedManager.connectFast(mHost, mShare, mUsername, mPassword);
+        if (mHost.equals(sConnectHost) && mShare.equals(sConnectShare)
+                && (!mUsername.equals(sConnectUsername) || !mPassword.equals(sConnectPassword))
+                && readCacheLocked() != null) {
+            sReadCache.clear();
+        }
+        resetShareReadState();
         sConnectHost = mHost;
         sConnectShare = mShare;
         sConnectUsername = mUsername;
         sConnectPassword = mPassword;
         if (oldManager != null) {
-            sCleanupHandler.postDelayed(() -> {
+            new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 synchronized (sLock) {
                     oldManager.disconnect();
                 }
@@ -184,7 +403,58 @@ public class SmbFile extends UniFile {
             sConnectShare = null;
             sConnectUsername = null;
             sConnectPassword = null;
+            if (sReadCache != null) sReadCache.clear();
+            resetShareReadState();
         }
+    }
+
+    private static void resetShareReadState() {
+        sResolvedPathCache.clear();
+        sDirEntriesCache.clear();
+        sPrefetch.clear();
+        sShareGeneration++;
+    }
+
+    private static String parentOf(String path) {
+        int slash = path.lastIndexOf('/');
+        return slash <= 0 ? "/" : path.substring(0, slash);
+    }
+
+    private static String basename(String path) {
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+
+    private void invalidateDirectory(String path) {
+        sDirEntriesCache.invalidate(cacheScope() + path);
+    }
+
+    private void invalidateImage(String path) {
+        if (SmbReadCache.isImage(basename(path)) && readCacheLocked() != null) {
+            sReadCache.invalidate(SmbReadCache.key(cacheScope(), path));
+        }
+    }
+
+    private void cacheListing(String path, List<FileIdBothDirectoryInformation> entries) {
+        if (entries == null || entries.size() > 1000) return;
+        SmbReadCache.Directory index = new SmbReadCache.Directory();
+        long dirFlag = FileAttributes.FILE_ATTRIBUTE_DIRECTORY.getValue();
+        for (FileIdBothDirectoryInformation entry : entries) {
+            String name = entry.getFileName();
+            if (!".".equals(name) && !"..".equals(name)) {
+                index.add(name, (entry.getFileAttributes() & dirFlag) != 0);
+            }
+        }
+        sDirEntriesCache.put(cacheScope() + path, index, SystemClock.elapsedRealtime());
+    }
+
+    private SmbReadCache.Directory galleryIndex(DiskShare share, String path, boolean fetch) {
+        String key = cacheScope() + path;
+        SmbReadCache.Directory index = sDirEntriesCache.get(key, SystemClock.elapsedRealtime());
+        if (index == null && fetch && !"/".equals(path)) {
+            cacheListing(path, share.list(path));
+            index = sDirEntriesCache.get(key, SystemClock.elapsedRealtime());
+        }
+        return index;
     }
 
     @Nullable
@@ -201,10 +471,16 @@ public class SmbFile extends UniFile {
 
     @NonNull
     private String getChildPath(@NonNull String displayName) {
-        if ("/".equals(mPath)) {
-            return "/" + displayName;
+        return appendChild(mPath, displayName);
+    }
+
+    private static String appendChild(String parent, String name) {
+        // Display names are single components, not paths. Preserve eligible legacy
+        // names, but never let a slash turn a child operation into a path traversal.
+        if (name.isEmpty() || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) {
+            name = sanitizeSmbComponent(name, MAX_SMB_COMPONENT_BYTES);
         }
-        return mPath + "/" + displayName;
+        return ("/".equals(parent) ? "" : parent) + "/" + name;
     }
 
     @Override
@@ -213,17 +489,20 @@ public class SmbFile extends UniFile {
         StrictMode.ThreadPolicy sp = relaxStrictMode();
         try {
             synchronized (sLock) {
-                final String childPath = getChildPath(displayName);
+                final SmbFile child = newChild(displayName);
                 try {
                     DiskShare share = getShare();
-                    com.hierynomus.smbj.share.File file = share.openFile(childPath,
+                    String path = child.resolvePath(share);
+                    invalidateImage(path);
+                    com.hierynomus.smbj.share.File file = share.openFile(path,
                             EnumSet.of(AccessMask.GENERIC_WRITE),
                             EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
                             EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
                             SMB2CreateDisposition.FILE_SUPERSEDE,
                             EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE));
+                    invalidateDirectory(path);
                     file.close();
-                    return new SmbFile(this, mHost, mShare, childPath, mUsername, mPassword);
+                    return child;
                 } catch (Exception e) {
                     Log.w(TAG, "Failed to createFile " + displayName + ": " + e.getMessage());
                     return null;
@@ -240,11 +519,17 @@ public class SmbFile extends UniFile {
         StrictMode.ThreadPolicy sp = relaxStrictMode();
         try {
             synchronized (sLock) {
-                final String childPath = getChildPath(displayName);
+                final SmbFile child = newChild(displayName);
                 try {
                     DiskShare share = getShare();
-                    share.mkdir(childPath);
-                    return new SmbFile(this, mHost, mShare, childPath, mUsername, mPassword);
+                    String path = child.resolvePath(share);
+                    if (canProbeLegacy(path.substring(path.lastIndexOf('/') + 1))) {
+                        // The original name was found. Do not try to create it again.
+                        return share.folderExists(path) ? child : null;
+                    }
+                    share.mkdir(path);
+                    invalidateDirectory(path);
+                    return child;
                 } catch (Exception e) {
                     Log.w(TAG, "Failed to createDirectory " + displayName + ": " + e.getMessage());
                     return null;
@@ -287,7 +572,8 @@ public class SmbFile extends UniFile {
         try {
             synchronized (sLock) {
                 try {
-                    return getShare().folderExists(mPath);
+                    DiskShare share = getShare();
+                    return share.folderExists(resolvePath(share));
                 } catch (Exception e) {
                     return false;
                 }
@@ -303,7 +589,8 @@ public class SmbFile extends UniFile {
         try {
             synchronized (sLock) {
                 try {
-                    return getShare().fileExists(mPath);
+                    DiskShare share = getShare();
+                    return share.fileExists(resolvePath(share));
                 } catch (Exception e) {
                     return false;
                 }
@@ -319,7 +606,8 @@ public class SmbFile extends UniFile {
         try {
             synchronized (sLock) {
                 try {
-                    FileBasicInformation info = getShare().getFileInformation(mPath, FileBasicInformation.class);
+                    DiskShare share = getShare();
+                    FileBasicInformation info = share.getFileInformation(resolvePath(share), FileBasicInformation.class);
                     return info.getLastWriteTime().toEpochMillis();
                 } catch (Exception e) {
                     return -1;
@@ -336,7 +624,8 @@ public class SmbFile extends UniFile {
         try {
             synchronized (sLock) {
                 try {
-                    FileStandardInformation info = getShare().getFileInformation(mPath, FileStandardInformation.class);
+                    DiskShare share = getShare();
+                    FileStandardInformation info = share.getFileInformation(resolvePath(share), FileStandardInformation.class);
                     return info.getEndOfFile();
                 } catch (Exception e) {
                     return -1;
@@ -357,27 +646,26 @@ public class SmbFile extends UniFile {
         return exists();
     }
 
+    private void ensureResolvedDir(DiskShare share, String path) {
+        if ("/".equals(path) || share.folderExists(path)) return;
+        int lastSlash = path.lastIndexOf('/');
+        if (canProbeLegacy(path.substring(lastSlash + 1))) {
+            // A previously resolved legacy directory disappeared outside this app.
+            throw new IllegalStateException("Resolved legacy SMB directory no longer exists");
+        }
+        ensureResolvedDir(share, lastSlash <= 0 ? "/" : path.substring(0, lastSlash));
+        share.mkdir(path);
+        invalidateDirectory(path);
+    }
+
     @Override
     public boolean ensureDir() {
         StrictMode.ThreadPolicy sp = relaxStrictMode();
         try {
             synchronized (sLock) {
                 try {
-                    if (getShare().folderExists(mPath)) {
-                        return true;
-                    }
-                } catch (Exception e) {
-                    return false;
-                }
-                final String parentPath = getParentPath();
-                if (parentPath != null) {
-                    final SmbFile parent = new SmbFile(getParentFile(), mHost, mShare, parentPath, mUsername, mPassword);
-                    if (!parent.ensureDir()) {
-                        return false;
-                    }
-                }
-                try {
-                    getShare().mkdir(mPath);
+                    DiskShare share = getShare();
+                    ensureResolvedDir(share, resolvePath(share));
                     return true;
                 } catch (Exception e) {
                     Log.w(TAG, "Failed to create directory " + mPath + ": " + e.getMessage());
@@ -395,26 +683,22 @@ public class SmbFile extends UniFile {
         try {
             synchronized (sLock) {
                 try {
-                    if (getShare().fileExists(mPath)) {
-                        return true;
-                    }
-                } catch (Exception e) {
-                    return false;
-                }
-                final String parentPath = getParentPath();
-                if (parentPath != null) {
-                    final SmbFile parent = new SmbFile(getParentFile(), mHost, mShare, parentPath, mUsername, mPassword);
-                    parent.ensureDir();
-                }
-                try {
-                    com.hierynomus.smbj.share.File file = getShare().openFile(mPath,
+                    DiskShare share = getShare();
+                    String path = resolvePath(share);
+                    if ("/".equals(path)) return false;
+                    if (share.fileExists(path)) return true;
+                    int lastSlash = path.lastIndexOf('/');
+                    ensureResolvedDir(share, lastSlash <= 0 ? "/" : path.substring(0, lastSlash));
+                    try (com.hierynomus.smbj.share.File file = share.openFile(path,
                             EnumSet.of(AccessMask.GENERIC_WRITE),
                             EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
                             EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
-                            SMB2CreateDisposition.FILE_SUPERSEDE,
-                            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE));
-                    file.close();
-                    return true;
+                            SMB2CreateDisposition.FILE_OPEN_IF,
+                            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE))) {
+                        invalidateDirectory(path);
+                        invalidateImage(path);
+                        return true;
+                    }
                 } catch (Exception e) {
                     return false;
                 }
@@ -427,23 +711,36 @@ public class SmbFile extends UniFile {
     @NonNull
     @Override
     public UniFile subFile(@NonNull String displayName) {
+        return newChild(displayName);
+    }
+
+    private SmbFile newChild(String displayName) {
         return new SmbFile(this, mHost, mShare, getChildPath(displayName), mUsername, mPassword);
     }
 
     @Override
     public boolean delete() {
+        if ("/".equals(mPath)) return false;
         StrictMode.ThreadPolicy sp = relaxStrictMode();
         try {
             synchronized (sLock) {
                 try {
                     DiskShare share = getShare();
-                    if (share.fileExists(mPath)) {
-                        share.rm(mPath);
+                    String path = resolvePath(share);
+                    if (share.fileExists(path)) {
+                        share.rm(path);
+                        invalidateDirectory(path);
+                        invalidateImage(path);
+                        invalidateResolvedSubtree(path);
                         return true;
                     }
-                    if (share.folderExists(mPath)) {
-                        deleteContents(share, mPath);
-                        share.rmdir(mPath, true);
+                    if (share.folderExists(path)) {
+                        // Hashed disk filenames do not retain a parent index across restarts.
+                        if (readCacheLocked() != null) sReadCache.clear();
+                        invalidateDirectory(path);
+                        deleteContents(share, path);
+                        share.rmdir(path, true);
+                        invalidateResolvedSubtree(path);
                         return true;
                     }
                     return false;
@@ -493,7 +790,8 @@ public class SmbFile extends UniFile {
             synchronized (sLock) {
                 try {
                     DiskShare share = getShare();
-                    return share.fileExists(mPath) || share.folderExists(mPath);
+                    String path = resolvePath(share);
+                    return share.fileExists(path) || share.folderExists(path);
                 } catch (Exception e) {
                     return false;
                 }
@@ -510,7 +808,10 @@ public class SmbFile extends UniFile {
         try {
             synchronized (sLock) {
                 try {
-                    final List<FileIdBothDirectoryInformation> entries = getShare().list(mPath);
+                    DiskShare share = getShare();
+                    String path = resolvePath(share);
+                    final List<FileIdBothDirectoryInformation> entries = share.list(path);
+                    cacheListing(path, entries);
                     if (entries == null) {
                         return null;
                     }
@@ -543,7 +844,10 @@ public class SmbFile extends UniFile {
         try {
             synchronized (sLock) {
                 try {
-                    final List<FileIdBothDirectoryInformation> entries = getShare().list(mPath);
+                    DiskShare share = getShare();
+                    String path = resolvePath(share);
+                    final List<FileIdBothDirectoryInformation> entries = share.list(path);
+                    cacheListing(path, entries);
                     if (entries == null) {
                         return null;
                     }
@@ -569,17 +873,34 @@ public class SmbFile extends UniFile {
         }
     }
 
+    static boolean canLookupChildName(String displayName) {
+        return displayName.indexOf('/') < 0 && displayName.indexOf('\\') < 0
+                && displayName.equals(sanitizeSmbComponent(displayName, MAX_SMB_COMPONENT_BYTES));
+    }
+
     @Nullable
     @Override
     public UniFile findFile(@NonNull String displayName) {
-        final String childPath = getChildPath(displayName);
+        final SmbFile child = newChild(displayName);
         StrictMode.ThreadPolicy sp = relaxStrictMode();
         try {
             synchronized (sLock) {
                 try {
                     DiskShare share = getShare();
+                    SmbReadCache.Directory index = null;
+                    String parent = resolvePath(share);
+                    try {
+                        index = galleryIndex(share, parent, SmbReadCache.isGalleryFile(displayName));
+                    } catch (RuntimeException ignored) {
+                        // Listing permission can differ from access to the named file.
+                    }
+                    if (index != null && canLookupChildName(displayName)) {
+                        String actual = index.lookup(displayName);
+                        return actual != null ? newChild(actual) : null;
+                    }
+                    String childPath = child.resolvePath(share);
                     if (share.fileExists(childPath) || share.folderExists(childPath)) {
-                        return new SmbFile(this, mHost, mShare, childPath, mUsername, mPassword);
+                        return child;
                     }
                     return null;
                 } catch (Exception e) {
@@ -597,23 +918,33 @@ public class SmbFile extends UniFile {
         if (parentPath == null) {
             return false;
         }
-        final String newPath = parentPath + "/" + displayName;
+        final SmbFile target = new SmbFile(getParentFile(), mHost, mShare,
+                appendChild(parentPath, displayName), mUsername, mPassword);
         StrictMode.ThreadPolicy sp = relaxStrictMode();
         try {
             synchronized (sLock) {
                 try {
                     DiskShare share = getShare();
-                    com.hierynomus.smbj.share.File file = share.openFile(mPath,
+                    String path = resolvePath(share);
+                    String newPath = target.resolvePath(share);
+                    if (path.equals(newPath)) return true;
+                    try (com.hierynomus.smbj.share.File file = share.openFile(path,
                             EnumSet.of(AccessMask.GENERIC_ALL),
                             EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
                             EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
                             SMB2CreateDisposition.FILE_OPEN,
-                            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE));
-                    file.rename(newPath);
-                    file.close();
+                            EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE))) {
+                        file.rename(newPath);
+                        invalidateDirectory(path);
+                        invalidateDirectory(newPath);
+                        invalidateImage(path);
+                        invalidateImage(newPath);
+                    }
+                    invalidateResolvedSubtree(path);
+                    invalidateResolvedSubtree(newPath);
                     return true;
                 } catch (Exception e) {
-                    Log.w(TAG, "Failed to rename " + mPath + " to " + newPath + ": " + e.getMessage());
+                    Log.w(TAG, "Failed to rename " + mPath + " to " + displayName + ": " + e.getMessage());
                     return false;
                 }
             }
@@ -625,48 +956,45 @@ public class SmbFile extends UniFile {
     @NonNull
     @Override
     public OutputStream openOutputStream() throws IOException {
-        StrictMode.ThreadPolicy sp = relaxStrictMode();
-        try {
-            final DiskShare share;
-            final com.hierynomus.smbj.share.File file;
-            synchronized (sLock) {
-                share = getShare();
-                file = share.openFile(mPath,
-                        EnumSet.of(AccessMask.GENERIC_WRITE),
-                        EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
-                        EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
-                        SMB2CreateDisposition.FILE_SUPERSEDE,
-                        EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE));
-            }
-            final OutputStream delegate = file.getOutputStream();
-            return new SmbFileOutputStream(delegate, file);
-        } catch (RuntimeException e) {
-            throw asIOException(e);
-        } finally {
-            StrictMode.setThreadPolicy(sp);
-        }
+        return openOutputStream(false);
     }
 
     @NonNull
     @Override
     public OutputStream openOutputStream(boolean append) throws IOException {
-        if (!append) {
-            return openOutputStream();
-        }
         StrictMode.ThreadPolicy sp = relaxStrictMode();
         try {
-            final com.hierynomus.smbj.share.File file;
             synchronized (sLock) {
                 DiskShare share = getShare();
-                file = share.openFile(mPath,
+                String path = resolvePath(share);
+                String key = cacheScope() + path;
+                com.hierynomus.smbj.share.File file = share.openFile(path,
                         EnumSet.of(AccessMask.GENERIC_WRITE),
                         EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
-                        EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_WRITE),
-                        SMB2CreateDisposition.FILE_OPEN_IF,
+                        append ? EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_WRITE)
+                                : EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ),
+                        append ? SMB2CreateDisposition.FILE_OPEN_IF : SMB2CreateDisposition.FILE_SUPERSEDE,
                         EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE));
+                invalidateDirectory(path);
+                invalidateImage(path);
+                try {
+                    OutputStream delegate = append ? file.getOutputStream(true) : file.getOutputStream();
+                    Integer active = sWriters.get(key);
+                    sWriters.put(key, active == null ? 1 : active + 1);
+                    return new SmbFileOutputStream(delegate, file, () -> {
+                        synchronized (sLock) {
+                            int count = sWriters.get(key);
+                            if (count <= 1) sWriters.remove(key);
+                            else sWriters.put(key, count - 1);
+                            invalidateDirectory(path);
+                            invalidateImage(path);
+                        }
+                    });
+                } catch (RuntimeException e) {
+                    file.close();
+                    throw e;
+                }
             }
-            final OutputStream delegate = file.getOutputStream(true);
-            return new SmbFileOutputStream(delegate, file);
         } catch (RuntimeException e) {
             throw asIOException(e);
         } finally {
@@ -674,52 +1002,149 @@ public class SmbFile extends UniFile {
         }
     }
 
-    @NonNull
-    @Override
-    public InputStream openInputStream() throws IOException {
-        final com.hierynomus.smbj.share.File file;
-        final long fileSize;
+    private void downloadImage(DiskShare share, long session, String path, File target, long limit)
+            throws IOException {
         StrictMode.ThreadPolicy sp = relaxStrictMode();
         try {
+            final com.hierynomus.smbj.share.File handle;
             synchronized (sLock) {
-                DiskShare share = getShare();
-                file = share.openFile(mPath,
-                        EnumSet.of(AccessMask.GENERIC_READ),
+                if (session != sShareGeneration) throw new IOException("SMB share changed");
+                if (sWriters.containsKey(cacheScope() + path)) {
+                    throw new IOException("SMB file is being written");
+                }
+                handle = share.openFile(path, EnumSet.of(AccessMask.GENERIC_READ),
                         EnumSet.of(FileAttributes.FILE_ATTRIBUTE_NORMAL),
                         EnumSet.of(SMB2ShareAccess.FILE_SHARE_READ, SMB2ShareAccess.FILE_SHARE_WRITE),
                         SMB2CreateDisposition.FILE_OPEN,
                         EnumSet.of(SMB2CreateOptions.FILE_NON_DIRECTORY_FILE));
-                fileSize = file.getFileInformation(FileStandardInformation.class).getEndOfFile();
             }
-            // SMB streams cannot be cast to FileInputStream (required by Image.decode native)
-            // Download to a temp file and return a FileInputStream
-            File tempFile = sTempDir != null
-                    ? File.createTempFile("smb_", ".img", sTempDir)
-                    : File.createTempFile("smb_", ".img");
-            try (InputStream smbIn = file.getInputStream();
-                 FileOutputStream fos = new FileOutputStream(tempFile)) {
-                byte[] buf = new byte[8192];
-                long remaining = fileSize;
-                while (remaining > 0) {
-                    int len = smbIn.read(buf, 0, (int) Math.min(buf.length, remaining));
-                    if (len < 0) break;
-                    fos.write(buf, 0, len);
-                    remaining -= len;
+            try (com.hierynomus.smbj.share.File file = handle) {
+                long size = file.getFileInformation(FileStandardInformation.class).getEndOfFile();
+                if (size > limit) throw new SmbReadCache.TooLarge();
+                try (InputStream source = file.getInputStream();
+                     FileOutputStream output = new FileOutputStream(target)) {
+                    SmbReadCache.copyExactly(source, output, size);
                 }
             }
-            file.close();
-            return new FileInputStream(tempFile) {
-                @Override
-                public void close() throws IOException {
-                    super.close();
-                    tempFile.delete();
-                }
-            };
         } catch (RuntimeException e) {
             throw asIOException(e);
         } finally {
             StrictMode.setThreadPolicy(sp);
         }
+    }
+
+    private FileInputStream openTemporary(DiskShare share, long session, String path) throws IOException {
+        File temp = File.createTempFile("smb_", ".img", sTempDir);
+        try {
+            downloadImage(share, session, path, temp, Long.MAX_VALUE);
+            return new FileInputStream(temp) {
+                @Override public void close() throws IOException {
+                    try {
+                        super.close();
+                    } finally {
+                        temp.delete();
+                    }
+                }
+            };
+        } catch (IOException | RuntimeException e) {
+            temp.delete();
+            throw e;
+        }
+    }
+
+    private void advancePrefetch(SmbReadCache cache, DiskShare share, long session, String path,
+                                 long request) {
+        int count = Math.max(0, Math.min(SmbReadCache.MAX_PREFETCH, sPrefetchCount.count()));
+        String parent = parentOf(path);
+        int page = Integer.parseInt(basename(path).substring(0, 8));
+        synchronized (sLock) {
+            if (session != sShareGeneration) return;
+            sPrefetch.advance(request, session + "|" + cacheScope() + parent, page, count,
+                    (anchor, size) -> planPrefetch(cache, share, session, parent, anchor, size));
+        }
+    }
+
+    private Map<Integer, SmbReadCache.Prefetcher.Page> planPrefetch(SmbReadCache cache, DiskShare share,
+            long session, String parent, int anchor, int count) {
+        List<String> names;
+        synchronized (sLock) {
+            if (session != sShareGeneration || sPrefetchCount.count() <= 0) return null;
+            SmbReadCache.Directory index = galleryIndex(share, parent, true);
+            if (index == null) return null;
+            names = index.nextImages(String.format(java.util.Locale.ROOT, "%08d.jpg", anchor), count);
+        }
+        Map<Integer, SmbReadCache.Prefetcher.Page> pages = new HashMap<>();
+        for (String name : names) {
+            String child = appendChild(parent, name);
+            int page = Integer.parseInt(name.substring(0, 8));
+            pages.put(page, () -> {
+                if (sPrefetchCount.count() <= 0) return;
+                try {
+                    cache.prefetch(SmbReadCache.key(cacheScope(), child),
+                            (target, limit) -> downloadImage(share, session, child, target, limit));
+                } catch (SmbReadCache.TooLarge ignored) {
+                    // Still readable through the foreground fallback.
+                } catch (IOException failure) {
+                    Log.w(TAG, "SMB page prefetch failed");
+                    throw failure;
+                }
+            });
+        }
+        return pages;
+    }
+
+    @NonNull
+    @Override
+    public InputStream openInputStream() throws IOException {
+        StrictMode.ThreadPolicy sp = relaxStrictMode();
+        try {
+            final DiskShare share;
+            final long session;
+            final String path;
+            final SmbReadCache cache;
+            final long request;
+            synchronized (sLock) {
+                share = getShare();
+                session = sShareGeneration;
+                path = resolvePath(share);
+                cache = SmbReadCache.isImage(basename(path)) ? readCacheLocked() : null;
+                request = cache == null ? -1 : sPrefetch.request();
+            }
+
+            if (cache != null) {
+                FileInputStream hit = cache.openIfCached(SmbReadCache.key(cacheScope(), path));
+                if (hit != null) {
+                    advancePrefetch(cache, share, session, path, request);
+                    return hit;
+                }
+            }
+
+            sPrefetch.foregroundStarted();
+            try {
+                FileInputStream result = openUncached(cache, share, session, path);
+                if (cache != null) advancePrefetch(cache, share, session, path, request);
+                return result;
+            } finally {
+                sPrefetch.foregroundFinished();
+            }
+        } catch (RuntimeException e) {
+            throw asIOException(e);
+        } finally {
+            StrictMode.setThreadPolicy(sp);
+        }
+    }
+
+    private FileInputStream openUncached(SmbReadCache cache, DiskShare share, long session, String path)
+            throws IOException {
+        if (cache != null) {
+            try {
+                return cache.open(SmbReadCache.key(cacheScope(), path),
+                        (target, limit) -> downloadImage(share, session, path, target, limit));
+            } catch (SmbReadCache.TooLarge ignored) {
+                // Keep the large original readable without publishing it to the LRU.
+            }
+        }
+        return openTemporary(share, session, path);
     }
 
     @NonNull
@@ -731,12 +1156,14 @@ public class SmbFile extends UniFile {
     private static class SmbFileOutputStream extends OutputStream {
         private final OutputStream mDelegate;
         private final com.hierynomus.smbj.share.File mFile;
+        private final Runnable mOnClose;
         private boolean mClosed;
 
         SmbFileOutputStream(@NonNull OutputStream delegate,
-                            @NonNull com.hierynomus.smbj.share.File file) {
+                            @NonNull com.hierynomus.smbj.share.File file, Runnable onClose) {
             mDelegate = delegate;
             mFile = file;
+            mOnClose = onClose;
         }
 
         @Override
@@ -768,18 +1195,16 @@ public class SmbFile extends UniFile {
 
         @Override
         public void close() throws IOException {
-            if (!mClosed) {
-                mClosed = true;
+            if (mClosed) return;
+            mClosed = true;
+            StrictMode.ThreadPolicy sp = relaxStrictMode();
+            try (com.hierynomus.smbj.share.File file = mFile) {
+                mDelegate.close();
+            } catch (RuntimeException e) {
+                throw asIOException(e);
+            } finally {
                 try {
-                    mDelegate.close();
-                } catch (RuntimeException e) {
-                    throw asIOException(e);
-                }
-                StrictMode.ThreadPolicy sp = relaxStrictMode();
-                try {
-                    mFile.close();
-                } catch (RuntimeException e) {
-                    throw asIOException(e);
+                    mOnClose.run();
                 } finally {
                     StrictMode.setThreadPolicy(sp);
                 }
