@@ -75,7 +75,7 @@ public class SmbFile extends UniFile {
     private static boolean sReadCacheUnavailable;
     private static long sShareGeneration;
     private static final SmbReadCache.Directories sDirEntriesCache =
-            new SmbReadCache.Directories(16, 60_000);
+            new SmbReadCache.Directories(16, 300_000);
     private static final SmbReadCache.Prefetcher sPrefetch = new SmbReadCache.Prefetcher();
     private static final Map<String, Integer> sWriters = new HashMap<>();
 
@@ -110,7 +110,7 @@ public class SmbFile extends UniFile {
                 sTempDir = dir;
                 sReadCache = null;
                 sReadCacheUnavailable = false;
-                sPrefetch.replace();
+                sPrefetch.clear();
             }
         }
     }
@@ -411,7 +411,7 @@ public class SmbFile extends UniFile {
     private static void resetShareReadState() {
         sResolvedPathCache.clear();
         sDirEntriesCache.clear();
-        sPrefetch.replace();
+        sPrefetch.clear();
         sShareGeneration++;
     }
 
@@ -873,6 +873,11 @@ public class SmbFile extends UniFile {
         }
     }
 
+    static boolean canLookupChildName(String displayName) {
+        return displayName.indexOf('/') < 0 && displayName.indexOf('\\') < 0
+                && displayName.equals(sanitizeSmbComponent(displayName, MAX_SMB_COMPONENT_BYTES));
+    }
+
     @Nullable
     @Override
     public UniFile findFile(@NonNull String displayName) {
@@ -889,7 +894,7 @@ public class SmbFile extends UniFile {
                     } catch (RuntimeException ignored) {
                         // Listing permission can differ from access to the named file.
                     }
-                    if (index != null && child.mPath.equals(child.mSafePath)) {
+                    if (index != null && canLookupChildName(displayName)) {
                         String actual = index.lookup(displayName);
                         return actual != null ? newChild(actual) : null;
                     }
@@ -1047,71 +1052,99 @@ public class SmbFile extends UniFile {
         }
     }
 
-    private void prefetch(SmbReadCache cache, DiskShare share, long session, String path, int count,
-                          long window) {
-        if (Math.max(0, sPrefetchCount.count()) == 0 || !sPrefetch.awaitTurn(window)) return;
+    private void advancePrefetch(SmbReadCache cache, DiskShare share, long session, String path,
+                                 long request) {
+        int count = Math.max(0, Math.min(SmbReadCache.MAX_PREFETCH, sPrefetchCount.count()));
         String parent = parentOf(path);
-        final List<String> names;
+        int page = Integer.parseInt(basename(path).substring(0, 8));
         synchronized (sLock) {
             if (session != sShareGeneration) return;
+            sPrefetch.advance(request, session + "|" + cacheScope() + parent, page, count,
+                    (anchor, size) -> planPrefetch(cache, share, session, parent, anchor, size));
+        }
+    }
+
+    private Map<Integer, SmbReadCache.Prefetcher.Page> planPrefetch(SmbReadCache cache, DiskShare share,
+            long session, String parent, int anchor, int count) {
+        List<String> names;
+        synchronized (sLock) {
+            if (session != sShareGeneration || sPrefetchCount.count() <= 0) return null;
             SmbReadCache.Directory index = galleryIndex(share, parent, true);
-            if (index == null) return;
-            names = index.nextImages(basename(path), count);
+            if (index == null) return null;
+            names = index.nextImages(String.format(java.util.Locale.ROOT, "%08d.jpg", anchor), count);
         }
+        Map<Integer, SmbReadCache.Prefetcher.Page> pages = new HashMap<>();
         for (String name : names) {
-            if (Math.max(0, sPrefetchCount.count()) == 0 || !sPrefetch.awaitTurn(window)) return;
-            // Directory entries are the server's real names; preserve their case.
             String child = appendChild(parent, name);
-            try {
-                cache.prefetch(SmbReadCache.key(cacheScope(), child),
-                        (target, limit) -> downloadImage(share, session, child, target, limit));
-            } catch (SmbReadCache.TooLarge e) {
-                // Large originals remain readable via the foreground temporary-file path.
-            } catch (IOException e) {
-                return; // Don't keep retrying the remainder of a failed window.
-            }
+            int page = Integer.parseInt(name.substring(0, 8));
+            pages.put(page, () -> {
+                if (sPrefetchCount.count() <= 0) return;
+                try {
+                    cache.prefetch(SmbReadCache.key(cacheScope(), child),
+                            (target, limit) -> downloadImage(share, session, child, target, limit));
+                } catch (SmbReadCache.TooLarge ignored) {
+                    // Still readable through the foreground fallback.
+                } catch (IOException failure) {
+                    Log.w(TAG, "SMB page prefetch failed");
+                    throw failure;
+                }
+            });
         }
+        return pages;
     }
 
     @NonNull
     @Override
     public InputStream openInputStream() throws IOException {
         StrictMode.ThreadPolicy sp = relaxStrictMode();
-        sPrefetch.foregroundStarted();
         try {
             final DiskShare share;
             final long session;
             final String path;
             final SmbReadCache cache;
-            final long window;
+            final long request;
             synchronized (sLock) {
                 share = getShare();
                 session = sShareGeneration;
                 path = resolvePath(share);
-                boolean image = SmbReadCache.isImage(basename(path));
-                cache = image ? readCacheLocked() : null;
-                window = image ? sPrefetch.replace() : -1;
+                cache = SmbReadCache.isImage(basename(path)) ? readCacheLocked() : null;
+                request = cache == null ? -1 : sPrefetch.request();
             }
-            if (cache == null) return openTemporary(share, session, path);
 
-            final FileInputStream result;
+            if (cache != null) {
+                FileInputStream hit = cache.openIfCached(SmbReadCache.key(cacheScope(), path));
+                if (hit != null) {
+                    advancePrefetch(cache, share, session, path, request);
+                    return hit;
+                }
+            }
+
+            sPrefetch.foregroundStarted();
             try {
-                result = cache.open(SmbReadCache.key(cacheScope(), path),
-                        (target, limit) -> downloadImage(share, session, path, target, limit));
-            } catch (SmbReadCache.TooLarge e) {
-                return openTemporary(share, session, path);
+                FileInputStream result = openUncached(cache, share, session, path);
+                if (cache != null) advancePrefetch(cache, share, session, path, request);
+                return result;
+            } finally {
+                sPrefetch.foregroundFinished();
             }
-            int count = Math.max(0, Math.min(15, sPrefetchCount.count()));
-            if (count > 0) {
-                sPrefetch.publish(window, token -> prefetch(cache, share, session, path, count, token));
-            }
-            return result;
         } catch (RuntimeException e) {
             throw asIOException(e);
         } finally {
-            sPrefetch.foregroundFinished();
             StrictMode.setThreadPolicy(sp);
         }
+    }
+
+    private FileInputStream openUncached(SmbReadCache cache, DiskShare share, long session, String path)
+            throws IOException {
+        if (cache != null) {
+            try {
+                return cache.open(SmbReadCache.key(cacheScope(), path),
+                        (target, limit) -> downloadImage(share, session, path, target, limit));
+            } catch (SmbReadCache.TooLarge ignored) {
+                // Keep the large original readable without publishing it to the LRU.
+            }
+        }
+        return openTemporary(share, session, path);
     }
 
     @NonNull

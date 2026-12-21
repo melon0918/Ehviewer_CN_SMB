@@ -14,19 +14,22 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.TreeMap;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** Local SMB reader state. No Android or network dependencies. */
 final class SmbReadCache {
-    static final long MAX_BYTES = 64L * 1024 * 1024;
+    static final long MAX_BYTES = 128L * 1024 * 1024;
+    static final int MAX_PREFETCH = 20;
     static final int COPY_BUFFER_SIZE = 65536;
     private static final Pattern IMAGE =
             Pattern.compile("^([0-9]{8})\\.(jpg|jpeg|png|gif|webp)$", Pattern.CASE_INSENSITIVE);
@@ -144,7 +147,12 @@ final class SmbReadCache {
         Job job;
         boolean owner;
         synchronized (this) {
-            File existing = files.get(key);
+            File existing = foreground ? files.get(key) : null;
+            if (!foreground && files.containsKey(key)) {
+                File cached = new File(directory, key);
+                if (cached.isFile()) return null;
+                existing = files.get(key);
+            }
             if (existing != null && existing.isFile()) return existing;
             if (existing != null) {
                 // Android may reclaim files from getCacheDir() while this process lives.
@@ -176,6 +184,18 @@ final class SmbReadCache {
                     if (inFlight.get(key) == job) inFlight.remove(key);
                 }
             }
+        }
+    }
+
+    synchronized FileInputStream openIfCached(String key) {
+        File file = files.get(key);
+        if (file == null) return null;
+        try {
+            FileInputStream stream = new FileInputStream(file);
+            file.setLastModified(System.currentTimeMillis());
+            return stream;
+        } catch (IOException e) {
+            return null; // The OS may have reclaimed the cached file.
         }
     }
 
@@ -238,7 +258,7 @@ final class SmbReadCache {
             Matcher match = IMAGE.matcher(current);
             if (!match.matches()) return result;
             int page = Integer.parseInt(match.group(1));
-            for (int i = 1; i <= Math.min(15, count) && page + i <= 99999999; i++) {
+            for (int i = 1; i <= Math.min(MAX_PREFETCH, count) && page + i <= 99999999; i++) {
                 String index = String.format(Locale.ROOT, "%08d", page + i);
                 for (String suffix : new String[]{"jpg", "jpeg", "png", "gif", "webp"}) {
                     String next = files.get(index + "." + suffix);
@@ -302,69 +322,165 @@ final class SmbReadCache {
         void clear() { entries.clear(); }
     }
 
-    /** One pending window, never an unbounded queue. New positions obsolete old windows. */
+    /** One prioritized window with up to three simultaneous downloads. */
     static final class Prefetcher {
-        interface Window { void fetch(long generation); }
-        private final AtomicInteger foreground = new AtomicInteger();
-        private Window pending;
+        interface Planner { Map<Integer, Page> plan(int anchor, int count); }
+        interface Page { void download() throws IOException; }
+        private final TreeMap<Integer, Page> pending = new TreeMap<>();
+        private final Set<Integer> issued = new HashSet<>();
+        private String gallery;
+        private int anchor;
+        private int count;
+        private int foreground;
+        private int failures;
         private long generation;
+        private long revision;
+        private long latestRequest;
+        private long requestSequence;
+        private Planner planner;
+        private boolean scheduledPlan;
+        private boolean planning;
         private boolean started;
 
-        void foregroundStarted() { foreground.incrementAndGet(); }
+        synchronized long request() { return ++requestSequence; }
+
+        synchronized void foregroundStarted() { foreground++; }
 
         synchronized void foregroundFinished() {
-            foreground.decrementAndGet();
+            foreground--;
             notifyAll();
         }
 
-        synchronized long replace() {
-            pending = null;
+        synchronized void clear() {
+            resetWindow();
+            gallery = null;
+            latestRequest = requestSequence;
             notifyAll();
-            return ++generation;
         }
 
-        synchronized void publish(long expected, Window window) {
-            if (expected != generation) return;
-            pending = window;
-            if (!started && window != null) {
+        private void resetWindow() {
+            generation++;
+            pending.clear();
+            issued.clear();
+            failures = 0;
+            scheduledPlan = false;
+        }
+
+        synchronized void advance(long request, String context, int page, int size, Planner source) {
+            if (request <= latestRequest) return;
+            latestRequest = request;
+            if (size < 1) {
+                resetWindow();
+                gallery = null;
+                return;
+            }
+            size = Math.min(MAX_PREFETCH, size);
+            boolean fresh = !context.equals(gallery) || Math.abs(page - anchor) > size;
+            if (fresh) {
+                resetWindow();
+                gallery = context;
+            } else if (page <= anchor && size == count) {
+                return;
+            }
+            anchor = fresh ? page : Math.max(anchor, page);
+            count = size;
+            Iterator<Integer> it = pending.keySet().iterator();
+            while (it.hasNext()) {
+                int value = it.next();
+                if (value <= anchor || value > anchor + count) it.remove();
+            }
+            it = issued.iterator();
+            while (it.hasNext()) {
+                if (it.next() <= anchor) it.remove();
+            }
+            planner = source;
+            revision++;
+            scheduledPlan = failures < 3;
+            if (!started) {
                 started = true;
-                Thread thread = new Thread(this::run, "SMB-preview");
-                thread.setDaemon(true);
-                thread.start();
+                for (int i = 1; i <= 3; i++) {
+                    Thread thread = new Thread(this::run, "SMB-prefetch-" + i);
+                    thread.setDaemon(true);
+                    thread.setPriority(Thread.MIN_PRIORITY);
+                    thread.start();
+                }
             }
             notifyAll();
-        }
-
-        synchronized boolean awaitTurn(long expected) {
-            try {
-                while (expected == generation && foreground.get() > 0) wait();
-                return expected == generation;
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
         }
 
         private void run() {
             for (;;) {
-                Window window;
-                long current;
+                final long window;
+                final long version;
+                final int base;
+                final int size;
+                final Planner plan;
+                final Page job;
                 synchronized (this) {
+                    // New work is admitted only when foreground has no network reads.
                     try {
-                        while (pending == null || foreground.get() > 0) wait();
+                        while (foreground > 0 || (pending.isEmpty() && (!scheduledPlan || planning))) {
+                            wait();
+                        }
                     } catch (InterruptedException e) {
-                        started = false;
                         Thread.currentThread().interrupt();
                         return;
                     }
-                    window = pending;
-                    pending = null;
-                    current = generation;
+                    window = generation;
+                    version = revision;
+                    base = anchor;
+                    size = count;
+                    if (scheduledPlan && !planning) {
+                        scheduledPlan = false;
+                        planning = true;
+                        plan = planner;
+                        job = null;
+                    } else {
+                        plan = null;
+                        Map.Entry<Integer, Page> next = pending.pollFirstEntry();
+                        issued.add(next.getKey());
+                        job = next.getValue();
+                    }
                 }
-                try {
-                    window.fetch(current);
-                } catch (RuntimeException ignored) {
-                    // An optional background read must not kill the worker.
+                if (plan != null) {
+                    Map<Integer, Page> pages = null;
+                    try {
+                        pages = plan.plan(base, size);
+                    } catch (RuntimeException ignored) {
+                        // An optional directory refresh must not kill a worker.
+                    } finally {
+                        synchronized (this) {
+                            planning = false;
+                            if (pages != null && window == generation && version == revision
+                                    && failures < 3) {
+                                for (Map.Entry<Integer, Page> entry : pages.entrySet()) {
+                                    int page = entry.getKey();
+                                    if (page > anchor && page <= anchor + count && !issued.contains(page)) {
+                                        pending.put(page, entry.getValue());
+                                    }
+                                }
+                            }
+                            notifyAll();
+                        }
+                    }
+                } else {
+                    boolean ok = false;
+                    try {
+                        job.download();
+                        ok = true;
+                    } catch (IOException | RuntimeException ignored) {
+                        // The SMB adapter logs individual failures without paths or credentials.
+                    } finally {
+                        synchronized (this) {
+                            if (generation == window && failures < 3) {
+                                failures = ok ? 0 : failures + 1;
+                                if (failures >= 3) {
+                                    pending.clear();
+                                    scheduledPlan = false;
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

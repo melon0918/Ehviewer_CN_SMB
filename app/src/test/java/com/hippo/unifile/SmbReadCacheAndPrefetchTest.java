@@ -10,6 +10,11 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -191,28 +196,138 @@ public class SmbReadCacheAndPrefetchTest {
         index.add("00000021.webp", false);
         assertEquals(List.of("00000006.PNG", "00000007.gif", "00000008.webp"),
                 index.nextImages("00000005.webp", 3));
-        assertEquals(List.of("00000006.PNG", "00000007.gif", "00000008.webp", "00000020.webp"),
+        assertEquals(List.of("00000006.PNG", "00000007.gif", "00000008.webp", "00000020.webp", "00000021.webp"),
                 index.nextImages("00000005.webp", 999));
         assertEquals(Collections.emptyList(), index.nextImages("00000005.webp", 0));
         assertFalse(SmbReadCache.isGalleryFile("12345678-a gallery title"));
         assertTrue(SmbReadCache.isGalleryFile(".EHVIEWER"));
     }
 
-    @Test public void foregroundBlocksBackgroundAndRapidTurnDiscardsOldWindow() throws Exception {
+    @Test public void cacheLookupUsesOnlyChildNameUnderLongParent() {
+        String parent = "/" + "x".repeat(255);
+        String resolved = "/" + "x".repeat(200);
+        SmbReadCache.Directories directories = new SmbReadCache.Directories(16, 300_000);
+        SmbReadCache.Directory listing = new SmbReadCache.Directory();
+        listing.add("00000020.WEBP", false);
+        directories.put("host|share|" + resolved, listing, 0);
+        assertNotEquals(parent, resolved);
+        assertTrue(SmbFile.canLookupChildName("00000020.webp"));
+        assertFalse(SmbFile.canLookupChildName("other/00000020.webp"));
+        assertFalse(SmbFile.canLookupChildName("other\\00000020.webp"));
+        assertFalse(SmbFile.canLookupChildName("00000020.webp."));
+        assertEquals("00000020.WEBP",
+                directories.get("host|share|" + resolved, 299_999).lookup("00000020.webp"));
+        assertNull(directories.get("host|share|" + resolved, 300_000));
+    }
+
+    @Test public void prefetchSupportsSeventeenAndCapsAtTwenty() {
+        SmbReadCache.Directory directory = new SmbReadCache.Directory();
+        for (int page = 6; page <= 35; page++) {
+            directory.add(String.format(java.util.Locale.ROOT, "%08d.webp", page), false);
+        }
+        assertEquals(17, directory.nextImages("00000005.webp", 17).size());
+        assertEquals("00000022.webp", directory.nextImages("00000005.webp", 17).get(16));
+        assertEquals(20, directory.nextImages("00000005.webp", 21).size());
+    }
+
+    private static void advance(SmbReadCache.Prefetcher prefetch, String gallery, int anchor,
+            int count, SmbReadCache.Prefetcher.Planner planner) {
+        prefetch.advance(prefetch.request(), gallery, anchor, count, planner);
+    }
+
+    @Test public void threeWorkersUseNearestPagesAndWaitForForeground() throws Exception {
         SmbReadCache.Prefetcher prefetch = new SmbReadCache.Prefetcher();
-        AtomicInteger old = new AtomicInteger();
-        CountDownLatch latest = new CountDownLatch(1);
+        LinkedBlockingQueue<Integer> dispatched = new LinkedBlockingQueue<>();
+        CountDownLatch release = new CountDownLatch(1);
+        SmbReadCache.Prefetcher.Planner planner = (anchor, count) -> {
+            Map<Integer, SmbReadCache.Prefetcher.Page> pages = new HashMap<>();
+            for (int i = anchor + count; i > anchor; i--) {
+                final int page = i;
+                pages.put(page, () -> { dispatched.add(page); waitFor(release); });
+            }
+            return pages;
+        };
+        prefetch.foregroundStarted();
+        advance(prefetch, "a", 5, 6, planner);
+        assertNull(dispatched.poll(120, TimeUnit.MILLISECONDS));
+        prefetch.foregroundFinished();
+        boolean paused = false;
+        try {
+            Set<Integer> first = new HashSet<>();
+            for (int i = 0; i < 3; i++) first.add(dispatched.poll(5, TimeUnit.SECONDS));
+            assertEquals(Set.of(6, 7, 8), first);
+            prefetch.foregroundStarted();
+            paused = true;
+            release.countDown();
+            assertNull(dispatched.poll(120, TimeUnit.MILLISECONDS));
+        } finally {
+            release.countDown();
+            if (paused) prefetch.foregroundFinished();
+        }
+        Set<Integer> rest = new HashSet<>();
+        for (int i = 0; i < 3; i++) rest.add(dispatched.poll(5, TimeUnit.SECONDS));
+        assertEquals(Set.of(9, 10, 11), rest);
+        prefetch.clear();
+    }
+
+    @Test public void cacheHitAndBackReadKeepWindowAndDoNotDuplicatePages() throws Exception {
+        SmbReadCache.Prefetcher prefetch = new SmbReadCache.Prefetcher();
+        SmbReadCache cache = new SmbReadCache(folder.newFolder(), 100);
+        read(cache, "cached", data((byte) 3, 1));
+        LinkedBlockingQueue<Integer> dispatched = new LinkedBlockingQueue<>();
+        CountDownLatch release = new CountDownLatch(1);
+        SmbReadCache.Prefetcher.Planner planner = (anchor, count) -> {
+            Map<Integer, SmbReadCache.Prefetcher.Page> jobs = new HashMap<>();
+            for (int i = anchor + 1; i <= anchor + count; i++) {
+                final int page = i;
+                jobs.put(page, () -> { dispatched.add(page); waitFor(release); });
+            }
+            return jobs;
+        };
+        advance(prefetch, "a", 5, 3, planner);
+        try {
+            Set<Integer> inFlight = new HashSet<>();
+            for (int i = 0; i < 3; i++) inFlight.add(dispatched.poll(5, TimeUnit.SECONDS));
+            assertEquals(Set.of(6, 7, 8), inFlight);
+            try (java.io.FileInputStream stream = cache.openIfCached(key("cached"))) {
+                assertNotNull(stream);
+                assertEquals(3, stream.read());
+                advance(prefetch, "a", 6, 3, planner);
+                advance(prefetch, "a", 5, 3, (p, n) -> {
+                    fail("back read replaced window");
+                    return null;
+                });
+            }
+        } finally {
+            release.countDown();
+        }
+        assertEquals(Integer.valueOf(9), dispatched.poll(5, TimeUnit.SECONDS));
+        assertNull(dispatched.poll(120, TimeUnit.MILLISECONDS));
+        assertNull(cache.openIfCached(key("missing")));
+        prefetch.clear();
+    }
+
+    @Test public void jumpAndGallerySwitchDropQueuedOldPages() throws Exception {
+        SmbReadCache.Prefetcher prefetch = new SmbReadCache.Prefetcher();
+        LinkedBlockingQueue<String> dispatched = new LinkedBlockingQueue<>();
         prefetch.foregroundStarted();
         try {
-            long first = prefetch.replace();
-            prefetch.publish(first, generation -> old.incrementAndGet());
-            long second = prefetch.replace();
-            prefetch.publish(second, generation -> latest.countDown());
-            assertEquals(1, latest.getCount());
+            advance(prefetch, "a", 5, 4, (p, n) -> Map.of(p + 1, () -> dispatched.add("old")));
+            advance(prefetch, "a", 40, 4, (p, n) -> Map.of(p + 1, () -> dispatched.add("jump")));
         } finally {
             prefetch.foregroundFinished();
         }
-        waitFor(latest);
-        assertEquals(0, old.get());
+        assertEquals("jump", dispatched.poll(5, TimeUnit.SECONDS));
+        prefetch.foregroundStarted();
+        try {
+            advance(prefetch, "a", 41, 4, (p, n) -> Map.of(p + 1, () -> dispatched.add("old")));
+            advance(prefetch, "b", 41, 4, (p, n) -> Map.of(p + 1, () -> dispatched.add("switch")));
+        } finally {
+            prefetch.foregroundFinished();
+        }
+        assertEquals("switch", dispatched.poll(5, TimeUnit.SECONDS));
+        advance(prefetch, "b", 42, 0, (p, n) -> Map.of(p + 1, () -> dispatched.add("disabled")));
+        assertNull(dispatched.poll(120, TimeUnit.MILLISECONDS));
+        prefetch.clear();
     }
 }
