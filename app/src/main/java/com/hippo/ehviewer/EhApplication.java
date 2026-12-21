@@ -190,6 +190,7 @@ public class EhApplication extends RecordingApplication {
         ArchiverDownloader.resumePending(this);
         // Setup SMB temp directory and clean leaked temp files
         SmbFile.setTempDir(getCacheDir());
+        SmbFile.setPrefetchCountProvider(() -> Settings.getPreloadImage());
         SmbFile.cleanTempFiles();
         ReadableTime.initialize(this);
         Html.initialize(this);
