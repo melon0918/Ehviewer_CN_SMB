@@ -32,7 +32,6 @@
     <string name="settings_advanced_domain_fronting_summary">绕过 SNI 封锁</string>
     <string name="settings_advanced_url_replace_title">url伪装,需关闭SNI</string>
     <string name="settings_advanced_url_replace_summary">url伪装(需重启，开启后账户功能失效)</string>
-    <string name="settings_about_donate_guide">支持指南</string>
     <string name="share_favorites_dialog_title">分享收藏</string>
     <string name="share_favorites_dialog_message">分享收藏 %s ？</string>
     <string name="add_favorites_dialog_message">添加收藏 %s ？</string>
@@ -219,7 +218,6 @@
     <!-- Update -->
     <string name="new_version">New version</string>
     <string name="update">Update</string>
-    <string name="update_dialog_sponsor">Treat the author</string>
     <string name="update_fail">Check for updates failed</string>
     <string name="update_to">Update to</string>
     <string name="no_updates_available">Already the latest version</string>
@@ -762,7 +760,7 @@
     <string name="settings_about_declaration" translatable="false">EhViewer</string>
     <string name="settings_about_declaration_summary">EhViewer is not affiliated with E-Hentai.org in any way</string>
     <string name="settings_about_author">Author</string>
-    <string name="settings_about_author_summary" translatable="false">SXJ_LonelyDog &lt;xiaojieonly$foxmail.com&gt;</string>
+    <string name="settings_about_author_summary" translatable="false">SXJ_LonelyDog · melon0918</string>
     <string name="settings_about_telegram" translatable="false">Telegram</string>
     <string name="settings_about_latest_release">Latest release</string>
     <string name="settings_about_website">Website</string>
@@ -772,15 +770,6 @@
     <string name="settings_about_issue_help">Issue Help</string>
     <string name="settings_about_license">License</string>
     <string name="settings_about_license_summary">EhViewer is made possible thanks to many open source projects</string>
-    <string name="settings_about_donate">Donate</string>
-    <string name="settings_about_donate_message">Your donation can not bring you any privileges. But it helps me maintain this app.</string>
-    <string name="settings_about_donate_alipay">Alipay</string>
-    <string name="settings_about_donate_paypal">PayPal</string>
-    <string name="settings_about_donate_open">Open</string>
-    <string name="settings_about_donate_copy">CopyEmail</string>
-    <string name="settings_save_image_aliPay">保存支付宝二维码</string>
-    <string name="settings_save_image_weChat">保存微信二维码</string>
-    <string name="settings_about_donate_copied">Copied</string>
     <string name="settings_privacy_enable_analytics">Enable analytics</string>
     <string name="settings_privacy_about_analytics">About analytics</string>
     <string name="settings_about_version">Build version</string>
@@ -872,6 +861,47 @@
 
     <!-- Guide -->
     <string name="guide_quick_search_title">Quick Search</string>
+
+    <!-- SMB Remote Storage -->
+    <string name="smb_config">SMB Remote Storage</string>
+    <string name="smb_host">Server address</string>
+    <string name="smb_share">Share name</string>
+    <string name="smb_username">Username (optional)</string>
+    <string name="smb_password">Password (optional)</string>
+    <string name="smb_connect">Connect</string>
+    <string name="smb_connecting">Connecting…</string>
+    <string name="smb_connected">Connected</string>
+    <string name="smb_connect_failed">Connection failed</string>
+    <string name="smb_select_dir">Select this directory</string>
+    <string name="smb_new_folder">New folder</string>
+    <string name="smb_create_folder_failed">Failed to create folder</string>
+    <string name="smb_dir_selected">SMB download directory selected</string>
+    <string name="smb_list_failed">Failed to list directory</string>
+    <string name="smb_error_required">This field is required</string>
+    <string name="smb_enable_title">Enable SMB storage</string>
+    <string name="smb_enable_summary_on">Download &amp; read from SMB server</string>
+    <string name="smb_enable_summary_off">Use local storage</string>
+    <string name="smb_configure">Configure SMB server</string>
+    <string name="settings_download_category_smb">SMB Remote Storage</string>
+    <string name="smb_unavailable_message">SMB 服务器不可达，下载路径不可用。\n是否关闭 SMB 远程存储？</string>
+    <string name="smb_disable">关闭 SMB</string>
+    <string name="smb_manage_servers">Manage SMB servers</string>
+    <string name="smb_manage_servers_summary">Configure one or more SMB servers with automatic failover</string>
+    <string name="smb_add_server">Add SMB server</string>
+    <string name="smb_edit_server">Edit SMB server</string>
+    <string name="smb_delete_server">Delete server</string>
+    <string name="smb_delete_server_confirm">Delete SMB server \"%s\"?</string>
+    <string name="smb_switch_server">Switch to next server</string>
+    <string name="smb_switched_server">Switched to SMB server: %s</string>
+    <string name="smb_all_unavailable">All SMB servers unreachable. Disabling SMB storage.</string>
+    <string name="smb_auto_switch">Auto-switch server</string>
+    <string name="smb_auto_switch_summary">Automatically try next server when current server is unreachable</string>
+    <string name="smb_active_server">Set as active</string>
+    <string name="smb_no_servers_configured">No SMB servers configured. Tap to add one.</string>
+    <string name="smb_checking">正在检测 SMB 服务器…</string>
+    <string name="smb_current">Active</string>
+    <string name="smb_servers_count">%1$d servers</string>
+    <string name="smb_current_dir">Current directory</string>
     <string name="guide_quick_search_text">Swipe left to open quick search panel</string>
     <string name="guide_collections_title">Collections</string>
     <string name="guide_collections_text">Swipe left to select collections</string>

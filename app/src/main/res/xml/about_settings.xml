@@ -25,6 +25,8 @@
 
     <Preference
         android:key="author"
+        android:summary="@string/settings_about_author_summary"
+        android:selectable="false"
         android:title="@string/settings_about_author"
         app:allowDividerAbove="true" />
 
@@ -33,7 +35,7 @@
         android:key="latest_release"
         android:title="@string/settings_about_latest_release"
         app:allowDividerAbove="true"
-        app:url="https://github.com/xiaojieonly/Ehviewer_CN_SXJ/releases" />
+        app:url="https://github.com/melon0918/Ehviewer_CN_SMB/releases" />
 
     <com.hippo.preference.UrlPreference
         android:ellipsize="end"
@@ -41,7 +43,7 @@
         android:singleLine="true"
         android:title="@string/settings_about_issue_help"
         app:allowDividerAbove="true"
-        app:url="https://github.com/xiaojieonly/Ehviewer_CN_SXJ/blob/BiLi_PC_Gamer/feedauthor/EhviewerIssue.md" />
+        app:url="https://github.com/melon0918/Ehviewer_CN_SMB/issues" />
 
     <com.hippo.preference.ActivityPreference
         android:key="license"
@@ -64,9 +66,5 @@
         android:key="close_auto_updates"
         android:title="@string/settings_close_automatic_updates" />
 
-    <Preference
-        android:key="donate"
-        android:title="@string/settings_about_donate"
-        app:allowDividerAbove="true" />
 
 </PreferenceScreen>

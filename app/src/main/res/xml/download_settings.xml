@@ -17,6 +17,24 @@
 <PreferenceScreen xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto">
 
+    <PreferenceCategory
+        android:title="@string/settings_download_category_smb"
+        app:iconSpaceReserved="false">
+
+        <com.hippo.preference.SwitchPreference
+            android:defaultValue="false"
+            android:key="smb_enabled"
+            android:title="@string/smb_enable_title"
+            app:summaryOff="@string/smb_enable_summary_off"
+            app:summaryOn="@string/smb_enable_summary_on" />
+
+        <Preference
+            android:key="smb_configure"
+            android:title="@string/smb_manage_servers"
+            android:summary="@string/smb_manage_servers_summary"
+            app:iconSpaceReserved="false" />
+    </PreferenceCategory>
+
     <Preference
         android:key="download_location"
         android:title="@string/settings_download_download_location"

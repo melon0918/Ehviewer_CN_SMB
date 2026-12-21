@@ -26,12 +26,12 @@ android {
     }
 
     defaultConfig {
-        applicationId "com.xjs.ehviewer"
+        applicationId "com.ehviewer.smb"
         minSdkVersion 23
         //noinspection ExpiredTargetSdkVersion
         targetSdkVersion 30
-        versionCode 111
-        versionName "2.0.2.10"
+        versionCode 113
+        versionName "2.3"
         vectorDrawables.useSupportLibrary = true
         resourceConfigurations += ['zh', 'zh-rCN', 'zh-rHK', 'zh-rTW', 'es', 'ja', 'ko', 'fr', 'de', 'th']
         testOptions.unitTests.includeAndroidResources = true
@@ -58,11 +58,11 @@ android {
         release {
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            buildConfigField 'String', 'FILE_PROVIDER_AUTHORITY', '"com.hippo.ehviewer.fileprovider"'
+            buildConfigField 'String', 'FILE_PROVIDER_AUTHORITY', '"com.ehviewer.smb.fileprovider"'
         }
         debug {
-            applicationIdSuffix ".debug1"
-            buildConfigField 'String', 'FILE_PROVIDER_AUTHORITY', '"com.hippo.ehviewer.debug.fileprovider"'
+            applicationIdSuffix ".debug"
+            buildConfigField 'String', 'FILE_PROVIDER_AUTHORITY', '"com.ehviewer.smb.debug.fileprovider"'
         }
     }
 
@@ -98,6 +98,8 @@ android {
 //}
 
 dependencies {
+    implementation 'com.hierynomus:smbj:0.13.0'
+    implementation 'androidx.security:security-crypto:1.1.0-alpha06'
 //    测试工具
 //    debugCompileOnly 'com.gu.android:toolargetool:0.3.0'
 

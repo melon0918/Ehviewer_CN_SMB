@@ -38,6 +38,7 @@ import com.hippo.ehviewer.client.data.GalleryInfo;
 import com.hippo.ehviewer.download.DownloadManager;
 import com.hippo.ehviewer.ui.CommonOperations;
 import com.hippo.ehviewer.ui.DirPickerActivity;
+import com.hippo.ehviewer.ui.SmbServerListActivity;
 import com.hippo.unifile.UniFile;
 import com.hippo.util.ExceptionUtils;
 import com.hippo.yorozuya.IOUtils;
@@ -61,6 +62,7 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
     public static final int REQUEST_CODE_PICK_IMAGE_DIR = 0;
     public static final int REQUEST_CODE_PICK_IMAGE_DIR_L = 1;
     private static final int REQUEST_CODE_PICK_DOWNLOAD_IMPORT_FILE = 2;
+    private static final int REQUEST_CODE_SMB_CONFIG = 3;
 
     public static final String KEY_DOWNLOAD_LOCATION = "download_location";
     public static final String KEY_EXPORT_DOWNLOAD_ITEMS = "export_download_items";
@@ -84,6 +86,8 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
         Preference cleanInvalidDownload = findPreference(KEY_CLEAN_INVALID_DOWNLOAD);
         Preference preloadImage = findPreference("preload_image");
         Preference imageResolutionPref = findPreference(Settings.KEY_IMAGE_RESOLUTION);
+        Preference smbEnabled = findPreference(Settings.KEY_SMB_ENABLED);
+        Preference smbConfigure = findPreference("smb_configure");
 
         onUpdateDownloadLocation();
 
@@ -124,6 +128,12 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
         }
         if (cleanInvalidDownload != null) {
             cleanInvalidDownload.setOnPreferenceClickListener(this);
+        }
+        if (smbEnabled != null) {
+            smbEnabled.setOnPreferenceChangeListener(this);
+        }
+        if (smbConfigure != null) {
+            smbConfigure.setOnPreferenceClickListener(this);
         }
     }
 
@@ -170,6 +180,10 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
                     .setPositiveButton(android.R.string.ok, (dialog, which) -> new CleanInvalidDownloadTask(this).execute())
                     .setNegativeButton(android.R.string.cancel, null)
                     .show();
+            return true;
+        } else if ("smb_configure".equals(key)) {
+            Intent intent = new Intent(getActivity(), SmbServerListActivity.class);
+            startActivityForResult(intent, REQUEST_CODE_SMB_CONFIG);
             return true;
         }
         return false;
@@ -263,6 +277,12 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
 
     @Override
     public void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_CODE_SMB_CONFIG) {
+            if (resultCode == Activity.RESULT_OK) {
+                onUpdateDownloadLocation();
+            }
+            return;
+        }
         if(data == null){
             super.onActivityResult(requestCode, resultCode, null);
             return;
@@ -333,6 +353,11 @@ public class DownloadFragment extends PreferenceFragmentCompat implements
             if (newValue instanceof String) {
                 Settings.setDownloadTimeout(toTimeoutTime(newValue));
                 updateDownloadTimeoutSummary(preference);
+            }
+            return true;
+        } else if (Settings.KEY_SMB_ENABLED.equals(key)) {
+            if (newValue instanceof Boolean) {
+                Settings.setSmbEnabled((Boolean) newValue);
             }
             return true;
         }

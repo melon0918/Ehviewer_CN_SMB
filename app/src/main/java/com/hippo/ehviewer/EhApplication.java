@@ -28,6 +28,7 @@ import android.content.pm.PackageManager;
 import android.os.AsyncTask;
 import android.os.Build;
 import android.os.Debug;
+import android.os.StrictMode;
 import android.text.method.LinkMovementMethod;
 import android.util.Log;
 import android.view.View;
@@ -64,6 +65,8 @@ import com.hippo.network.EhSSLSocketFactoryLowSDK;
 import com.hippo.network.EhX509TrustManager;
 import com.hippo.network.StatusCodeException;
 import com.hippo.text.Html;
+import com.hippo.unifile.SmbFile;
+import com.hippo.unifile.SmbUriHandler;
 import com.hippo.unifile.UniFile;
 import com.hippo.util.AppHelper;
 import com.hippo.util.BitmapUtils;
@@ -174,11 +177,20 @@ public class EhApplication extends RecordingApplication {
 //            TooLargeTool.startLogging(this);
 //        }
 
+        // SMB storage involves network I/O, log StrictMode violations instead of crashing
+        StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder()
+                .detectAll()
+                .penaltyLog()
+                .build());
+
         GetText.initialize(this);
         StatusCodeException.initialize(this);
         Settings.initialize(this);
         AppConfig.initialize(this);
         ArchiverDownloader.resumePending(this);
+        // Setup SMB temp directory and clean leaked temp files
+        SmbFile.setTempDir(getCacheDir());
+        SmbFile.cleanTempFiles();
         ReadableTime.initialize(this);
         Html.initialize(this);
         SpiderDen.initialize(this);
@@ -188,6 +200,8 @@ public class EhApplication extends RecordingApplication {
 //        Image1.initialize(this);
         Image.initialize(this);
         Native.initialize();
+        // Register SMB URI handler
+        UniFile.addUriHandler(new SmbUriHandler());
         // 实际作用不确定，但是与64位应用有冲突
 //        A7Zip.loadLibrary(A7ZipExtractLite.LIBRARY, libname -> ReLinker.loadLibrary(EhApplication.this, libname));
         // 64位适配
@@ -632,11 +646,6 @@ public class EhApplication extends RecordingApplication {
             application.mFavouriteStatusRouter = new FavouriteStatusRouter();
         }
         return application.mFavouriteStatusRouter;
-    }
-
-    @NonNull
-    public static String getDeveloperEmail() {
-        return "xiaojieonly$foxmail.com".replace('$', '@');
     }
 
     public void registerActivity(Activity activity) {
