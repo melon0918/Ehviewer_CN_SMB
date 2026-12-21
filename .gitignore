@@ -17,3 +17,17 @@ gradle/wrapper/gradle-wrapper.properties
 /download/00000006.gif
 open_source_licenses.html
 /.vscode/settings.json
+
+# SMB dev artifacts
+*.log
+full_log*.txt
+full_log*.log
+filter_log.ps1
+full_out*.txt
+comp_err*.txt
+comp_out*.txt
+err*.txt
+crash_log.txt
+/app/build/
+/release/
+gradle-daemon-jvm.properties
